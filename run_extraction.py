@@ -1,9 +1,11 @@
 """Robust CLI script to extract transcripts with anti-rate-limiting measures."""
 
+import os
 import sys
 import json
 import time
 import random
+import argparse
 from datetime import datetime
 from modules.scraper import get_channel_videos
 from modules.fetcher import fetch_transcript
@@ -32,10 +34,13 @@ def fetch_with_retry(video_id, proxy_url=None):
         result = fetch_transcript(video_id, delay=0, proxy_url=proxy_url)
 
         err = result.get("error", "")
-        if err not in ("IP_BLOCKED", "REQUEST_BLOCKED", "No English or Hindi transcript available"):
+        if err == "No English or Hindi transcript available":
+            # Deterministic outcome — retrying can never succeed
+            return result
+        if err not in ("IP_BLOCKED", "REQUEST_BLOCKED"):
             return result
 
-        # If blocked or empty, wait longer and retry
+        # Blocked — wait longer and retry
         if attempt < MAX_RETRIES:
             backoff = (2 ** attempt) * 5 + random.uniform(0, 5)
             print(f"      ⏳ Rate limit suspected. Backing off {backoff:.1f}s (retry {attempt}/{MAX_RETRIES})...")
@@ -44,21 +49,43 @@ def fetch_with_retry(video_id, proxy_url=None):
     return result
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Extract English/Hindi transcripts from a YouTube channel."
+    )
+    parser.add_argument(
+        "channel_url",
+        nargs="?",
+        default=CHANNEL_URL,
+        help=f"YouTube channel URL (default: {CHANNEL_URL})",
+    )
+    return parser.parse_args()
+
+
+def load_checkpoint_files():
+    """Return sorted checkpoint filenames from output/, creating the dir if needed."""
+    os.makedirs("output", exist_ok=True)
+    return sorted([
+        f for f in os.listdir("output") if f.startswith("checkpoint_") and f.endswith(".json")
+    ])
+
+
 def main():
+    args = parse_args()
+    channel_url = args.channel_url
+
     print("=" * 70)
-    print(f"🎬 YouTube Transcript Extractor - @BhajanSaar")
+    print(f"🎬 YouTube Transcript Extractor - {channel_url}")
     print(f"   Base delay: {BASE_DELAY}s | Jitter: 0-{JITTER_MAX}s | Batch pause: {BATCH_PAUSE}s")
     print("=" * 70)
 
     print(f"\n[{datetime.now().strftime('%H:%M:%S')}] Fetching video list...")
-    videos = get_channel_videos(CHANNEL_URL)
+    videos = get_channel_videos(channel_url)
     total = len(videos)
     print(f"[{datetime.now().strftime('%H:%M:%S')}] Found {total} videos.")
 
     # Ask user if they want to resume from checkpoint
-    checkpoint_files = sorted([
-        f for f in os.listdir("output") if f.startswith("checkpoint_") and f.endswith(".json")
-    ])
+    checkpoint_files = load_checkpoint_files()
 
     start_idx = 0
     results = []
@@ -158,5 +185,4 @@ def main():
 
 
 if __name__ == "__main__":
-    import os
     main()
