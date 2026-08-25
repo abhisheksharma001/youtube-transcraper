@@ -182,30 +182,39 @@ if st.session_state.results:
     st.divider()
     st.subheader("📥 Download Results")
 
-    # Generate output files
-    paths = generate_output_paths()
-    json_path = export_json(st.session_state.results, paths["json"])
-    csv_path = export_csv(st.session_state.results, paths["csv"])
+
+    @st.cache_data
+    def _build_export_files(results):
+        """Generate export files once per result set instead of every rerun."""
+        paths = generate_output_paths()
+        json_path = export_json(results, paths["json"])
+        csv_path = export_csv(results, paths["csv"])
+        with open(json_path, "rb") as f:
+            json_bytes = f.read()
+        with open(csv_path, "rb") as f:
+            csv_bytes = f.read()
+        return os.path.basename(json_path), json_bytes, os.path.basename(csv_path), csv_bytes
+
+
+    json_name, json_bytes, csv_name, csv_bytes = _build_export_files(st.session_state.results)
 
     col1, col2 = st.columns(2)
 
     with col1:
-        with open(json_path, "rb") as f:
-            st.download_button(
-                label="📄 Download JSON",
-                data=f,
-                file_name=os.path.basename(json_path),
-                mime="application/json",
-            )
+        st.download_button(
+            label="📄 Download JSON",
+            data=json_bytes,
+            file_name=json_name,
+            mime="application/json",
+        )
 
     with col2:
-        with open(csv_path, "rb") as f:
-            st.download_button(
-                label="📊 Download CSV",
-                data=f,
-                file_name=os.path.basename(csv_path),
-                mime="text/csv",
-            )
+        st.download_button(
+            label="📊 Download CSV",
+            data=csv_bytes,
+            file_name=csv_name,
+            mime="text/csv",
+        )
 
     # Preview
     st.subheader("👁️ Preview (First 5 videos)")

@@ -21,7 +21,7 @@ Extract **English & Hindi transcripts** from any YouTube channel, generate **top
 
 ```bash
 # 1. Clone or navigate to the project folder
-cd youtube-transcript-extractor
+cd youtube-transcraper
 
 # 2. Create a virtual environment (recommended)
 python -m venv venv
