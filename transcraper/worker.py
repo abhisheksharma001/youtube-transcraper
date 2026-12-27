@@ -95,6 +95,7 @@ class Worker:
                 return "none"
             except youtube.Blocked:
                 if wait is None:
+                    db.send_to_back(video_id)
                     self.pause("blocked", "YouTube is blocking requests from your network. Nothing is lost. "
                                           "Wait an hour or switch networks, then resume.")
                     return "blocked"

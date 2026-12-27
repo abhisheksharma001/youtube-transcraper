@@ -204,6 +204,7 @@ def test_block_stops_queue_and_keeps_videos(client, monkeypatch):
         raise youtube.Blocked()
     w = run_worker(monkeypatch, fetch, lambda w: w.state == "blocked")
     assert db.counts()["pending"] == 3 and not w.enabled
+    assert db.next_pending()["id"] == "video000001"
 
 
 def test_fetch_prefers_human_captions(monkeypatch):
@@ -219,7 +220,8 @@ def test_fetch_prefers_human_captions(monkeypatch):
     assert [t["lang"] for t in youtube.fetch_captions("x", ["fr"])] == ["en-GB"]
 
 
-@pytest.mark.parametrize("text,expected", [("429 Client Error: Too Many Requests", youtube.Blocked), ("500 Server Error", RuntimeError)])
+@pytest.mark.parametrize("text,expected", [("429 Client Error: Too Many Requests", youtube.Blocked),
+                                           ("403 Client Error: Forbidden", youtube.Blocked), ("500 Server Error", RuntimeError)])
 def test_rate_limit_page_counts_as_a_block(monkeypatch, text, expected):
     def fail(self, vid):
         raise youtube.YouTubeRequestFailed(vid, Exception(text))

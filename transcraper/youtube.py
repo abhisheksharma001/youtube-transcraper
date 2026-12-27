@@ -172,7 +172,7 @@ def fetch_captions(video_id: str, languages: list, proxy: str = "") -> list:
     except PoTokenRequired as e:
         raise NoCaptions("YouTube requires a signed-in player for these captions") from e
     except YouTubeRequestFailed as e:
-        if re.search(r"\b429\b|google\.com/sorry", str(e)):  # the "unusual traffic" page
+        if re.search(r"\b(?:403|429) Client Error|google\.com/sorry", str(e)):
             raise Blocked() from e
         raise RuntimeError("YouTube refused the request. Try again later.") from e
     except CouldNotRetrieveTranscript as e:

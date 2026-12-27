@@ -153,6 +153,12 @@ def set_status(video_id: str, status: str, error: str = None):
         c.execute("UPDATE videos SET status=?, error=? WHERE id=?", (status, error, video_id))
 
 
+def send_to_back(video_id: str):
+    """So a video YouTube keeps refusing can't hold up the rest of the queue."""
+    with connect() as c:
+        c.execute("UPDATE videos SET priority=0, seq=(SELECT MAX(seq)+1 FROM videos) WHERE id=?", (video_id,))
+
+
 def next_pending():
     with connect() as c:
         r = c.execute("SELECT id,title FROM videos WHERE status='pending' "
