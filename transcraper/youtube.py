@@ -4,6 +4,7 @@ import json
 import re
 import urllib.parse
 import urllib.request
+from xml.etree.ElementTree import ParseError
 
 import yt_dlp
 from youtube_transcript_api import (
@@ -163,7 +164,8 @@ def fetch_captions(video_id: str, languages: list, proxy: str = "") -> list:
                 tracks.append({"lang": t.language_code,
                                "label": re.sub(r"\s*\(auto-generated\)", "", t.language),
                                "auto": t.is_generated, "segments": segments})
-    except (IpBlocked, RequestBlocked) as e:  # also covers language fetches that fail midway
+    # An empty reply is how YouTube refuses a caption request; the library can't parse it.
+    except (IpBlocked, RequestBlocked, ParseError) as e:  # also covers language fetches that fail midway
         raise Blocked() from e
     except TranscriptsDisabled as e:
         raise NoCaptions("Captions are turned off for this video") from e

@@ -77,6 +77,8 @@ class Worker:
                 db.set_status(video["id"], "error", str(e)[:300] or type(e).__name__)
                 outcome = "error"
             self._last, self._done = time.monotonic(), self._done + 1
+            if self.enabled:
+                self.message = ""  # a "slowing us down" notice must not outlive its video
             errors = errors + 1 if outcome == "error" else 0
             if errors >= MAX_CONSECUTIVE_ERRORS:
                 errors = 0
