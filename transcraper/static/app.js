@@ -257,6 +257,7 @@ function makePlayer(id, onTime) {
 
 let cleanup = null;
 const TAGS = {quote: ['Quotable lines', 'quotable line'], number: ['Numbers', 'number'], question: ['Questions', 'question']};
+const saveTo = {project: ''};
 const studio = {format: 'reel', language: 'same', notes: ''};
 
 async function videoPage(id, params) {
@@ -323,7 +324,12 @@ async function videoPage(id, params) {
 
   // Side panel
   const panel = h('div.panel', {role: 'tabpanel', tabindex: 0});
-  const save = (t, start) => act(async () => { await send('saved', 'POST', {video_id: id, text: t, start}); toast('Saved'); });
+  const save = (t, start) => act(async () => {
+    if (saveTo.project) { await send(`projects/${saveTo.project}/evidence`, 'POST', {video_id: id, lang: v.lang, text: t, start}); toast('Added to your research'); }
+    else { await send('saved', 'POST', {video_id: id, text: t, start}); toast('Saved'); }
+  });
+  const projects = await get('projects');
+  if (!projects.some(p => String(p.id) === saveTo.project)) saveTo.project = '';
   const line = p => h('li.item', {}, h('p', {}, h('span', {class: p.tag, style: 'padding:.08em .15em;-webkit-box-decoration-break:clone;box-decoration-break:clone'}, p.text)),
     h('div.row', {}, h('button.plain', {onclick: () => { show(p.i); timed && player.seek(p.start); }}, timed ? 'Play ' + clock(p.start) : 'Show'), h('button.plain', {onclick: () => copy(p.text)}, 'Copy'), h('button.plain', {onclick: save(p.text, p.start)}, 'Save')));
   const group = (title, items) => items.length ? h('section', {}, h('h2', {}, title), h('ul', {}, items)) : null;
@@ -332,6 +338,7 @@ async function videoPage(id, params) {
   const tabs = {
     Highlights: () => [
       h('p.small.soft', {}, 'Picked by quick word patterns, not AI. Use them as a starting point.'),
+      projects.length ? h('label', {}, 'Save lines to', h('select#saveto', {onchange: e => saveTo.project = e.target.value}, h('option', {value: ''}, 'Saved page'), projects.map(p => h('option', {value: String(p.id), selected: String(p.id) === saveTo.project}, 'Research: ' + p.question)))) : null,
       repeated.length ? h('section', {}, h('h2', {style: 'margin-bottom:8px'}, 'Talked about most'), h('div.chips', {}, repeated.slice(0, 12).map(t => h('button', {onclick: () => { find.value = t.term; find.dispatchEvent(new Event('input')); if (hits.length) { at = 0; show(hits[0]); } }}, `${t.term} ${t.count}`)))) : null,
       group('Suggested clips', v.clips.map(c => h('li.item', {}, h('span.time', {}, `${clock(c.start)}–${clock(c.end)}, ${Math.round(c.end - c.start)} seconds`), h('p', {}, c.hook),
         h('div.row', {}, h('button.plain', {onclick: () => { show(c.from); player.seek(c.start); }}, 'Play'), h('button.plain', {onclick: () => copy(watch(id, c.start), 'Link copied')}, 'Copy link'), h('button.plain', {onclick: () => copy(c.text)}, 'Copy text'), h('button.plain', {onclick: save(c.text, c.start)}, 'Save'))))),
@@ -371,6 +378,22 @@ async function videoPage(id, params) {
   if (params.has('t')) { const i = P.findIndex(p => p.end > +params.get('t')); if (i >= 0) requestAnimationFrame(() => show(i)); }
 }
 
+/** Stream a draft into a box. Resolves to {text, ok}; ok is false if it failed or stopped early. */
+async function writeInto(out, path, body, doneText) {
+  const draft = h('div.draft', {}), state = h('p.soft', {role: 'status'}, 'Claude is reading…');
+  out.replaceChildren(state, draft);
+  let buf = '', text = '', ok = false, error = 'The connection dropped before the draft was finished.';
+  try {
+    const reader = (await api(path, 'POST', body)).body.pipeThrough(new TextDecoderStream()).getReader();
+    const handle = l => { const m = JSON.parse(l); if (m.text) { text += m.text; draft.textContent = text; state.textContent = 'Writing…'; } else if (m.error) error = m.error; else ok = true; };
+    for (;;) { const {done, value} = await reader.read(); if (done) break; buf += value; const parts = buf.split('\n'); buf = parts.pop(); parts.filter(Boolean).forEach(handle); }
+  } catch (e) { if (!text && e.message) error = e.message; }
+  state.textContent = ok ? doneText : error;
+  if (!ok) state.className = 'bad';
+  if (!text) draft.remove();
+  return {text, ok};
+}
+
 function createPanel(v) {
   const box = h('div', {style: 'display:grid;gap:18px'});
   (async () => {
@@ -383,15 +406,8 @@ function createPanel(v) {
     const body = () => ({video_id: v.id, lang: v.lang, format: studio.format, language: studio.language, notes: studio.notes});
     const copyPrompt = h('button', {class: settings.ai_ready ? '' : 'main', onclick: act(async () => { const {text} = await send('prompt', 'POST', body()); await copy(text, 'Prompt and transcript copied. Paste them into any AI chat.'); })}, 'Copy prompt');
     const write = settings.ai_ready && h('button.main', {onclick: act(async () => {
-      const draft = h('div.draft', {}), state = h('p.soft', {role: 'status'}, 'Claude is reading the transcript…');
-      out.replaceChildren(state, draft);
-      const res = await api('generate', 'POST', body()), reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-      let buf = '', text = '', finished = false;
-      const handle = l => { const m = JSON.parse(l); if (m.text) { text += m.text; draft.textContent = text; state.textContent = 'Writing…'; } else { finished = true; state.textContent = m.error || 'Saved to your Saved page'; if (m.error) state.className = 'bad'; } };
-      for (;;) { const {done, value} = await reader.read(); if (done) break; buf += value; const parts = buf.split('\n'); buf = parts.pop(); parts.filter(Boolean).forEach(handle); }
-      if (!finished) { state.textContent = 'The connection dropped before the draft was finished.'; state.className = 'bad'; }
+      const {text} = await writeInto(out, 'generate', body(), 'Saved to your Saved page');
       if (text) out.append(h('div', {}, h('button', {onclick: () => copy(text)}, 'Copy draft')));
-      if (!text) draft.remove();
     })}, 'Write with Claude');
     pick(studio.format);
     fill(box, list,
@@ -402,6 +418,127 @@ function createPanel(v) {
       out);
   })().catch(e => box.replaceChildren(h('p.bad', {}, e.message)));
   return box;
+}
+
+// ---- research --------------------------------------------------------------
+
+const scope = {source: ''};
+const at = r => `#/v/${r.video_id}?lang=${r.lang || ''}${r.start != null ? '&t=' + r.start : ''}`;
+const lift = n => n == null ? null : h('span.lift', {class: n >= 1.5 ? 'lift up' : 'lift', title: 'Views compared with the channel’s typical video in your library'}, `${n}×`);
+const scopePicker = (sources, current, onpick) => h('select#scope', {'aria-label': 'Which videos', onchange: e => onpick(e.target.value)}, h('option', {value: ''}, 'All videos'), sources.map(s => h('option', {value: String(s.id), selected: String(s.id) === String(current)}, s.title)));
+
+async function startProject(question) {
+  const {id} = await send('projects', 'POST', {question, source_id: scope.source ? +scope.source : null});
+  location.hash = '#/research/' + id;
+}
+
+async function researchPage() {
+  const [sources, projects] = await Promise.all([get('sources'), get('projects')]);
+  if (!sources.some(s => String(s.id) === scope.source)) scope.source = '';
+  const q = h('input.grow#question', {required: true, minlength: 3, maxlength: 500, placeholder: 'What do you want to find out?', 'aria-label': 'Research question'});
+  const form = h('form.import', {onsubmit: act(() => startProject(q.value))}, h('h1', {}, 'Ask a question across all your videos'),
+    h('div.row.ask', {}, q, h('button.main', {type: 'submit'}, 'Start research')));
+  const board = h('div.patterns');
+  const list = projects.length ? h('section', {style: 'margin-bottom:48px'}, h('h2', {}, 'Your research'), h('ul', {}, projects.map(p => h('li.item', {}, h('a', {href: '#/research/' + p.id}, h('h3', {}, p.question)),
+    h('p.small.soft', {}, [p.evidence ? `${many(p.evidence, 'piece')} of evidence from ${many(p.videos, 'video')}` : 'No evidence yet', p.has_brief && 'brief written'].filter(Boolean).join(' · ')))))) : null;
+  const load = async () => {
+    const d = await get('research/patterns' + (scope.source ? '?source=' + scope.source : ''));
+    summary.textContent = `${many(d.transcripts, 'transcript')} from ${many(d.videos, 'video')}`;
+    const explore = text => h('button.plain', {onclick: act(() => startProject(text))}, 'Research this');
+    const row = (r, body) => h('li.item', {}, body, h('p.small.soft', {}, lift(r.lift), ' ', h('a', {href: at(r)}, r.title)), h('div.row', {}, h('button.plain', {onclick: () => copy(r.text)}, 'Copy'), explore(r.text.slice(0, 500))));
+    const block = (title, note, items, none) => h('section', {}, h('h2', {}, title), h('p.small.soft', {}, note), items.length ? h('ul', {}, items.slice(0, 6), items.length > 6 && h('li', {style: 'padding-top:10px'}, h('button', {onclick: e => { const ul = e.target.closest('ul'); e.target.closest('li').remove(); ul.append(...items.slice(6)); }}, `Show ${items.length - 6} more`))) : h('p.item', {}, none));
+    const most = Math.max(1, ...d.topics.map(t => t.videos));
+    if (!d.transcripts) return fill(board, h('div.empty', {}, h('h2', {}, 'Nothing to compare yet'), h('p', {}, 'Collect a channel or playlist and its patterns will appear here.'), h('a.btn', {href: '#/'}, 'Add videos')));
+    fill(board,
+      block('Videos that beat the channel’s usual', 'Views against the channel’s typical video. Older videos have had longer to collect views.', d.standouts.map(v => h('li.stand', {}, lift(v.lift), h('div', {}, h('a', {href: '#/v/' + v.id}, h('h3', {}, v.title)), h('p.small.soft', {}, `${compact.format(v.views)} views`)))),
+        d.comparable ? 'No video is far above the usual here.' : 'Collect at least 5 videos from one channel to compare views.'),
+      h('section', {}, h('h2', {}, 'Topics that keep coming up'), h('p.small.soft', {}, 'How many videos repeat each one, and their typical views where there’s enough to compare.'),
+        d.topics.length ? h('ul.topics', {}, d.topics.map(t => h('li', {}, h('button', {title: 'Research this topic', onclick: act(() => startProject(`What do these videos say about ${t.term}?`))}, h('i', {style: `width:${100 * t.videos / most}%`}), h('span', {}, t.term), h('span', {}, t.videos), lift(t.lift))))) : h('p.item', {}, 'No topic repeats across two videos yet.')),
+      block('How the strongest videos open', 'First words, best-performing videos first.', d.openings.map(r => row(r, h('p', {lang: r.lang}, r.text))), 'No openings yet.'),
+      block('Questions asked', 'Each one could be a video or post of your own.', d.questions.map(r => row(r, h('p', {lang: r.lang}, h('span.hl.question', {}, r.text)))), 'No questions found.'),
+      block('Numbers to check', 'Verify these before you repeat them.', d.numbers.map(r => row(r, h('p', {lang: r.lang}, h('span.hl.number', {}, r.text)))), 'No numbers found.'));
+  };
+  const summary = h('span.soft');
+  main.replaceChildren(h('div', {}, form, list, h('div.row', {style: 'margin-bottom:24px'}, h('h2', {}, 'Patterns in'), scopePicker(sources, scope.source, act(async v => { scope.source = $('#scope').value; await load(); })), summary), board));
+  await load();
+}
+
+/** Draft text with [3] turned into links to the moment cited. */
+function cited(text, refs) {
+  return h('div.draft', {}, text.split(/(\[\d{1,3}\])/).map(part => {
+    const r = /^\[\d+\]$/.test(part) && refs[+part.slice(1, -1) - 1];
+    return r ? h('a.cite', {href: at(r), title: `${r.title}${r.start != null ? ', ' + clock(r.start) : ''}`}, part) : part;
+  }));
+}
+
+async function projectPage(id) {
+  const [p, sources, settings] = await Promise.all([get('projects/' + id), get('sources'), get('settings')]);
+  const pinned = new Map(p.evidence.map(e => [e.video_id + e.text, e.id]));
+  const results = h('div'), evidence = h('div'), brief = h('div', {style: 'display:grid;gap:12px'});
+  const count = h('span.soft');
+
+  // Find
+  const q = h('input.grow#find', {type: 'search', value: p.question, 'aria-label': 'Find evidence'});
+  const look = async () => {
+    const r = await get(`research/find?q=${encodeURIComponent(q.value)}${p.source_id ? '&source=' + p.source_id : ''}`);
+    const words = r.terms.filter(t => t.length > 1).map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const split = words.length ? new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])((?:${words.join('|')})[\\p{L}\\p{M}]*)`, 'giu') : null;
+    fill(results, h('p.small.soft', {style: 'margin-top:10px'}, r.results.length ? `${many(r.results.length, 'passage')} matching ${r.terms.slice(0, 8).join(', ')}` : 'Nothing matches. Try the words a speaker would use.'),
+      h('ul', {}, r.results.map(x => {
+        const key = x.video_id + x.text, has = () => pinned.has(key);
+        const pin = h('button', {onclick: act(async () => {
+          if (has()) await send('evidence/' + pinned.get(key), 'DELETE'); else await send(`projects/${id}/evidence`, 'POST', {video_id: x.video_id, lang: x.lang, start: x.start, text: x.text});
+          await reload();
+        })});
+        pin.dataset.key = key;
+        return h('li.item', {}, h('p.small.soft', {}, h('a', {href: at(x)}, x.title), x.start != null && ' · ' + clock(x.start)), h('p', {lang: x.lang}, split ? x.text.split(split).map((s, i) => i % 2 ? h('mark', {}, s) : s) : x.text), h('div', {}, pin));
+      })));
+    label();
+  };
+  const label = () => { for (const b of results.querySelectorAll('[data-key]')) b.textContent = pinned.has(b.dataset.key) ? 'Remove from evidence' : 'Add to evidence'; };
+
+  // Evidence
+  const drawEvidence = () => {
+    count.textContent = p.evidence.length ? `${p.evidence.length} from ${many(new Set(p.evidence.map(e => e.video_id)).size, 'video')}` : '';
+    fill(evidence, p.evidence.length ? h('ul', {}, p.evidence.map(e => h('li.item', {}, h('p.small.soft', {}, h('a', {href: at(e)}, e.video_title), e.start != null && ' · ' + clock(e.start)), h('p', {lang: e.lang}, e.text),
+      h('textarea', {id: 'note' + e.id, rows: 1, 'aria-label': 'Your note', placeholder: 'Why does this matter?', value: e.note, onchange: ev => send('evidence/' + e.id, 'PUT', {note: ev.target.value}).then(() => { e.note = ev.target.value; }, err => toast(err.message))}),
+      h('div.row', {}, h('button.plain', {onclick: () => copy(e.text)}, 'Copy'), h('button.plain', {onclick: act(async () => { if (!e.note || await ask('Remove this evidence?', 'Your note on it will be deleted too.', 'Remove')) { await send('evidence/' + e.id, 'DELETE'); await reload(); } })}, 'Remove'))))) : h('p.soft', {style: 'padding-block:10px'}, 'Add passages that help answer your question. You can also send lines here from any video page.'));
+  };
+  const reload = async () => {
+    p.evidence = (await get('projects/' + id)).evidence;
+    pinned.clear(); p.evidence.forEach(e => pinned.set(e.video_id + e.text, e.id));
+    drawEvidence(); label();
+  };
+
+  // Brief
+  const lang = h('select#brieflang', {'aria-label': 'Brief language'}, [['en', 'In English'], ['hi', 'In Hindi'], ['hinglish', 'In Hinglish']].map(([a, b]) => h('option', {value: a}, b)));
+  const copyPrompt = h('button', {class: settings.ai_ready ? '' : 'main', onclick: act(async () => copy((await send(`projects/${id}/prompt`, 'POST', {language: lang.value})).text, 'Prompt and evidence copied. Paste them into any AI chat.'))}, 'Copy prompt');
+  const out = h('div', {style: 'display:grid;gap:10px'});
+  const showBrief = () => p.brief && fill(out, cited(p.brief, p.refs), h('div', {}, h('button', {onclick: () => copy(p.brief)}, 'Copy brief')));
+  const write = settings.ai_ready && h('button.main', {onclick: act(async () => {
+    if (p.brief && !await ask('Write a new brief?', 'It replaces the current one when it’s finished.', 'Write new')) return;
+    const {ok} = await writeInto(out, `projects/${id}/brief`, {language: lang.value}, 'Saved');
+    if (ok) { const n = await get('projects/' + id); p.brief = n.brief; p.refs = n.refs; write.textContent = 'Write again'; showBrief(); }
+  })}, p.brief ? 'Write again' : 'Write with Claude');
+  fill(brief, h('p.soft', {}, 'Uses your evidence first, then the best matching passages, with a link behind every citation.'), h('div.row', {}, write, copyPrompt, lang),
+    !settings.ai_ready && h('p.small.soft', {}, 'The prompt works in any AI chat for free. To write briefs here, ', h('a', {href: '#/settings'}, 'add an Anthropic API key'), '.'), out);
+  showBrief();
+
+  const title = h('textarea.question#title', {rows: 1, value: p.question, maxlength: 500, 'aria-label': 'Research question',
+    oninput: e => fit(e.target), onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } },
+    onchange: async e => { const t = e.target.value.trim(); if (t.length < 3) { e.target.value = p.question; fit(e.target); return toast('A question needs at least 3 characters.'); } try { await send('projects/' + id, 'PUT', {question: t}); p.question = t; } catch (err) { toast(err.message); } }});
+  const fit = el => { el.style.height = 'auto'; el.style.height = el.scrollHeight + 2 + 'px'; };
+  drawEvidence();
+  main.replaceChildren(h('div', {}, h('a.soft', {href: '#/research'}, 'All research'), title,
+    h('div.row', {style: 'margin-bottom:28px'}, scopePicker(sources, p.source_id, async v => { try { await send('projects/' + id, 'PUT', {source_id: v ? +v : null}); p.source_id = v ? +v : null; await look(); } catch (e) { toast(e.message); } }),
+      h('a.btn', {href: `/api/projects/${id}/export`}, 'Download as Markdown'),
+      h('button.plain', {onclick: act(async () => { if (await ask('Delete this research?', 'Its evidence, notes and brief will be deleted. Videos stay in your library.', 'Delete')) { await send('projects/' + id, 'DELETE'); location.hash = '#/research'; } })}, 'Delete')),
+    h('div.console', {}, h('section', {}, h('h2', {}, 'Find evidence'), h('form', {style: 'margin-top:10px', onsubmit: act(look)}, h('div.row', {}, q, h('button', {type: 'submit'}, 'Find'))), results),
+      h('div.bench', {}, h('section', {}, h('div.row', {}, h('h2', {}, 'Evidence'), count), evidence),
+        h('section', {}, h('h2', {style: 'margin-bottom:10px'}, 'Notes'), h('textarea#notes', {rows: 5, 'aria-label': 'Notes', placeholder: 'What you’re thinking so far', value: p.notes, oninput: debounce(e => send('projects/' + id, 'PUT', {notes: e.target.value}).catch(err => toast(err.message)), 500)})),
+        h('section', {}, h('h2', {style: 'margin-bottom:10px'}, 'Brief'), brief)))));
+  fit(title);
+  await look();
 }
 
 // ---- search ----------------------------------------------------------------
@@ -478,13 +615,14 @@ async function settingsPage() {
 async function route() {
   cleanup?.(); cleanup = null; onProgress = null;
   const [path, qs] = (location.hash.slice(1) || '/').split('?'), params = new URLSearchParams(qs);
-  const section = path.startsWith('/v/') ? '/' : path;
+  const section = path.startsWith('/v/') ? '/' : path.startsWith('/research/') ? '/research' : path;
   for (const a of document.querySelectorAll('.top nav a')) a.hash === '#' + section ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
-  document.title = {'/search': 'Search', '/saved': 'Saved', '/settings': 'Settings'}[path]?.concat(' · Transcraper') || 'Transcraper';
+  document.title = {'/research': 'Research', '/search': 'Search', '/saved': 'Saved', '/settings': 'Settings'}[path]?.concat(' · Transcraper') || 'Transcraper';
   scrollTo(0, 0);
   try {
     if (path.startsWith('/v/')) { await videoPage(path.slice(3), params); document.title = ($('h1')?.textContent || 'Video') + ' · Transcraper'; }
-    else await ({'/search': searchPage, '/saved': savedPage, '/settings': settingsPage}[path] || library)(params);
+    else if (path.startsWith('/research/')) { await projectPage(path.slice(10)); document.title = 'Research · Transcraper'; }
+    else await ({'/research': researchPage, '/search': searchPage, '/saved': savedPage, '/settings': settingsPage}[path] || library)(params);
   } catch (e) {
     main.replaceChildren(h('div.empty', {}, h('h2', {}, 'This page couldn’t open'), h('p', {}, e.message), h('a.btn', {href: '#/'}, 'Back to the library')));
   }

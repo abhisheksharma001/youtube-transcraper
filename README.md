@@ -24,9 +24,12 @@ Your browser opens at http://localhost:8501.
 - **Collect** videos, Shorts, live streams, playlists or whole channels. Paste several links at once. Large channels download in the background; you can pause, close the app and continue later.
 - **Read** English, Hindi or any other captioned language next to the player. Click a sentence to play it.
 - **Find** quotable lines, numbers, questions, repeated topics and 20–60 second clips. These come from word patterns, not AI.
+- **Research** a question across all your videos. See which videos beat a channel's usual views, which topics and questions keep coming up, and how strong videos open. Then collect evidence, add notes and get a brief where every citation links to the moment it came from.
 - **Search** for a phrase across every transcript and jump to the moment it was said.
 - **Create** short video scripts, hooks, LinkedIn posts, X threads, carousels, articles, newsletters, summaries and YouTube titles, in English, Hindi or Hinglish. Copy the ready-made prompt into any AI chat for free, or add an Anthropic API key in Settings to write drafts inside the app.
 - **Export** text, Markdown, SRT, VTT, JSON or CSV, for one video or everything you have filtered.
+
+![A research project with matching passages and collected evidence](docs/research.png)
 
 ## Command line
 

@@ -93,6 +93,10 @@ def ready(settings) -> bool:
 
 def generate(video, track, fmt, language, notes, settings):
     """Yield draft text as Claude writes it. Raises RuntimeError with a readable message."""
+    yield from stream(SYSTEM, transcript_block(video, track), request_text(fmt, language, notes, settings["voice"]), settings)
+
+
+def stream(rules, material, request, settings):
     import anthropic
 
     key = settings["anthropic_api_key"]
@@ -106,14 +110,14 @@ def generate(video, track, fmt, language, notes, settings):
             model=model,
             max_tokens=32000,
             output_config={"effort": "medium"},
-            # The transcript comes first and is cached: a second format for the same video costs far less.
-            system=[{"type": "text", "text": SYSTEM},
-                    {"type": "text", "text": transcript_block(video, track), "cache_control": {"type": "ephemeral"}}],
-            messages=[{"role": "user", "content": request_text(fmt, language, notes, settings["voice"])}],
+            # Source material comes first and is cached: a second request about it costs far less.
+            system=[{"type": "text", "text": rules},
+                    {"type": "text", "text": material, "cache_control": {"type": "ephemeral"}}],
+            messages=[{"role": "user", "content": request}],
             **extra,
-        ) as stream:
-            yield from stream.text_stream
-            final = stream.get_final_message()
+        ) as reply:
+            yield from reply.text_stream
+            final = reply.get_final_message()
         if final.stop_reason == "refusal":
             raise RuntimeError("Claude declined to write this one. Try another format or request.")
         if final.stop_reason == "max_tokens":

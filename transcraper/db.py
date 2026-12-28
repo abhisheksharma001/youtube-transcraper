@@ -28,6 +28,24 @@ CREATE TABLE IF NOT EXISTS saved(
   id INTEGER PRIMARY KEY, video_id TEXT, video_title TEXT, kind TEXT, format TEXT,
   text TEXT, start REAL, created REAL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS chunks(
+  id INTEGER PRIMARY KEY, video_id TEXT, lang TEXT, kind TEXT,  -- para | opening | question | number
+  start REAL, text TEXT,
+  FOREIGN KEY(video_id, lang) REFERENCES transcripts(video_id, lang) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS idx_chunks ON chunks(video_id, lang);
+-- Counting combining marks as letters keeps Hindi words in one piece.
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, content='chunks', content_rowid='id',
+  tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co Mn Mc'");
+CREATE TRIGGER IF NOT EXISTS chunks_added AFTER INSERT ON chunks BEGIN
+  INSERT INTO chunks_fts(rowid, text) VALUES(new.id, new.text); END;
+CREATE TRIGGER IF NOT EXISTS chunks_removed AFTER DELETE ON chunks BEGIN
+  INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES('delete', old.id, old.text); END;
+CREATE TABLE IF NOT EXISTS projects(
+  id INTEGER PRIMARY KEY, question TEXT, notes TEXT NOT NULL DEFAULT '', source_id INTEGER,
+  brief TEXT, refs TEXT, created REAL);
+CREATE TABLE IF NOT EXISTS evidence(
+  id INTEGER PRIMARY KEY, project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
+  video_id TEXT, video_title TEXT, lang TEXT, start REAL, text TEXT, note TEXT NOT NULL DEFAULT '', created REAL);
 CREATE INDEX IF NOT EXISTS idx_videos_queue ON videos(status, priority DESC, seq);
 CREATE INDEX IF NOT EXISTS idx_sv_video ON source_videos(video_id);
 """
@@ -130,6 +148,7 @@ def add_source(url: str, title: str, kind: str, videos: list) -> dict:
 
 def store_transcripts(video_id: str, tracks: list):
     from .insights import joined, topics
+    from .research import index_track
     with connect() as c:
         if not c.execute("SELECT 1 FROM videos WHERE id=?", (video_id,)).fetchone():
             return  # deleted while it was being fetched
@@ -142,6 +161,7 @@ def store_transcripts(video_id: str, tracks: list):
                 (video_id, t["lang"], t["label"], int(t["auto"]),
                  json.dumps(t["segments"], ensure_ascii=False), text,
                  json.dumps(topics(text), ensure_ascii=False)))
+            index_track(c, video_id, t["lang"], t["segments"])
             if t["segments"] and t["segments"][-1]["start"] is not None:
                 end = max(end, t["segments"][-1]["start"] + t["segments"][-1]["duration"])
         c.execute("UPDATE videos SET status='ok', error=NULL, duration=COALESCE(duration,?) WHERE id=?",

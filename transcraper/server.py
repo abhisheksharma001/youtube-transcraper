@@ -3,6 +3,8 @@
 import json
 import os
 import re
+import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import List, Literal, Optional
@@ -14,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import db, exports, insights, studio, youtube
+from . import db, exports, insights, research, studio, youtube
 from .worker import worker
 
 STATIC = Path(__file__).parent / "static"
@@ -26,6 +28,7 @@ CSP = ("default-src 'self'; script-src 'self' https://www.youtube.com; img-src '
 @asynccontextmanager
 async def lifespan(_):
     db.init()
+    threading.Thread(target=research.build_index, daemon=True, name="research-index").start()
     worker.start()
     yield
 
@@ -296,10 +299,16 @@ def prompt(body: DraftBody):
 def generate(body: DraftBody):
     v, track, settings = draft_inputs(body)
 
+    return stream_reply(studio.generate(v, track, body.format, body.language, body.notes, settings),
+                        lambda text: insert_saved(v, "draft", body.format, text, None))
+
+
+def stream_reply(pieces, keep):
+    """Send text as it is written, one JSON object per line, and store it only once complete."""
     def lines():
         text = ""
         try:
-            for piece in studio.generate(v, track, body.format, body.language, body.notes, settings):
+            for piece in pieces:
                 text += piece
                 yield json.dumps({"text": piece}) + "\n"
         except RuntimeError as e:
@@ -308,7 +317,7 @@ def generate(body: DraftBody):
         except Exception as e:
             yield json.dumps({"error": f"Something went wrong while writing: {type(e).__name__}"}) + "\n"
             return
-        yield json.dumps({"saved": insert_saved(v, "draft", body.format, text, None)}) + "\n"
+        yield json.dumps({"saved": keep(text)}) + "\n"
 
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
@@ -326,7 +335,6 @@ class TextBody(BaseModel):
 
 
 def insert_saved(video, kind, fmt, text, start):
-    import time
     with db.connect() as c:
         return c.execute("INSERT INTO saved(video_id,video_title,kind,format,text,start,created) VALUES(?,?,?,?,?,?,?)",
                          (video["id"], video["title"], kind, fmt, text, start, time.time())).lastrowid
@@ -356,6 +364,134 @@ def delete_saved(saved_id: int):
     with db.connect() as c:
         c.execute("DELETE FROM saved WHERE id=?", (saved_id,))
     return {"ok": True}
+
+
+# ---- research -------------------------------------------------------------
+
+class ProjectBody(BaseModel):
+    question: str = Field(min_length=3, max_length=500)
+    source_id: Optional[int] = None
+
+
+class ProjectEdit(BaseModel):
+    question: Optional[str] = Field(None, min_length=3, max_length=500)
+    notes: Optional[str] = Field(None, max_length=50000)
+    source_id: Optional[int] = None
+
+
+class EvidenceBody(BaseModel):
+    video_id: str
+    lang: str = ""
+    start: Optional[float] = None
+    text: str = Field(min_length=1, max_length=10000)
+
+
+class NoteBody(BaseModel):
+    note: str = Field(max_length=4000)
+
+
+class BriefBody(BaseModel):
+    language: Literal["same", "en", "hi", "hinglish"] = "en"
+
+
+def project_or_404(project_id):
+    p = research.get_project(project_id)
+    if not p:
+        raise HTTPException(404, "That research project was deleted.")
+    return p
+
+
+@app.get("/api/research/patterns")
+def research_patterns(source: Optional[int] = None):
+    return research.patterns(source)
+
+
+@app.get("/api/research/find")
+def research_find(q: str, source: Optional[int] = None):
+    return {"terms": research.query_terms(q), "results": research.find(q, source)}
+
+
+@app.get("/api/projects")
+def projects():
+    return research.list_projects()
+
+
+@app.post("/api/projects")
+def create_project(body: ProjectBody):
+    with db.connect() as c:
+        return {"id": c.execute("INSERT INTO projects(question,source_id,created) VALUES(?,?,?)",
+                                (body.question.strip(), body.source_id, time.time())).lastrowid}
+
+
+@app.get("/api/projects/{project_id}")
+def project(project_id: int):
+    return project_or_404(project_id)
+
+
+@app.put("/api/projects/{project_id}")
+def edit_project(project_id: int, body: ProjectEdit):
+    project_or_404(project_id)
+    with db.connect() as c:
+        for key, value in body.model_dump(exclude_unset=True).items():
+            if value is not None or key == "source_id":
+                c.execute(f"UPDATE projects SET {key}=? WHERE id=?", (value, project_id))
+    return {"ok": True}
+
+
+@app.delete("/api/projects/{project_id}")
+def delete_project(project_id: int):
+    with db.connect() as c:
+        c.execute("DELETE FROM projects WHERE id=?", (project_id,))
+    return {"ok": True}
+
+
+@app.post("/api/projects/{project_id}/evidence")
+def pin(project_id: int, body: EvidenceBody):
+    project_or_404(project_id)
+    return {"id": research.add_evidence(project_id, video_or_404(body.video_id), body.lang, body.start, body.text)}
+
+
+@app.put("/api/evidence/{evidence_id}")
+def edit_evidence(evidence_id: int, body: NoteBody):
+    with db.connect() as c:
+        if not c.execute("UPDATE evidence SET note=? WHERE id=?", (body.note.strip(), evidence_id)).rowcount:
+            raise HTTPException(404, "That evidence was removed.")
+    return {"ok": True}
+
+
+@app.delete("/api/evidence/{evidence_id}")
+def unpin(evidence_id: int):
+    with db.connect() as c:
+        c.execute("DELETE FROM evidence WHERE id=?", (evidence_id,))
+    return {"ok": True}
+
+
+def brief_inputs(project_id, language):
+    p, settings = project_or_404(project_id), db.get_settings()
+    refs = research.gather(p)
+    if not refs:
+        raise HTTPException(400, "Nothing in your transcripts matches this question yet. Pin some evidence or reword it.")
+    return refs, *research.brief_input(p, refs, language, settings["voice"]), settings
+
+
+@app.post("/api/projects/{project_id}/prompt")
+def brief_prompt(project_id: int, body: BriefBody):
+    refs, material, request, _ = brief_inputs(project_id, body.language)
+    links = "\n".join(f"[{i}] {exports.watch_url(r['video_id'], r['start'])}" for i, r in enumerate(refs, 1))
+    return {"text": "\n\n".join([research.RULES, material, request, "Links for the citations:\n" + links])}
+
+
+@app.post("/api/projects/{project_id}/brief")
+def write_brief(project_id: int, body: BriefBody):
+    refs, material, request, settings = brief_inputs(project_id, body.language)
+    return stream_reply(studio.stream(research.RULES, material, request, settings),
+                        lambda text: research.save_brief(project_id, text, refs) or project_id)
+
+
+@app.get("/api/projects/{project_id}/export")
+def export_project(project_id: int):
+    p = project_or_404(project_id)
+    return download(research.markdown(p).encode(), exports.filename(p["question"], "md"), "text/markdown")
 
 
 # ---- settings -------------------------------------------------------------
