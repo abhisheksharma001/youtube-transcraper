@@ -11,6 +11,7 @@ from typing import List, Literal, Optional
 from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -117,6 +118,13 @@ class OldExport(BaseModel):
     items: List[dict]
 
 
+def _text(value):
+    """Old files can hold anything: keep text and numbers, mend half-cut emoji, drop lists and objects."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        value = str(value)
+    return value.encode("utf-8", "replace").decode() if isinstance(value, str) else None
+
+
 @app.post("/api/import-file")
 def import_file(body: OldExport):
     """Bring in JSON files made by earlier versions of this tool."""
@@ -128,8 +136,8 @@ def import_file(body: OldExport):
             continue
         if kind != "video" or vid in texts:
             continue
-        videos.append({"id": vid, "title": item.get("title"), "channel": item.get("channel")})
-        texts[vid] = [(code, label, str(item.get(key) or "")) for code, label, key in
+        videos.append({"id": vid, "title": _text(item.get("title")), "channel": _text(item.get("channel"))})
+        texts[vid] = [(code, label, _text(item.get(key)) or "") for code, label, key in
                       (("en", "English", "english_transcript"), ("hi", "Hindi", "hindi_transcript"))]
     if not videos:
         raise HTTPException(400, "No videos found in that file. Choose a JSON file exported by this app.")
@@ -162,6 +170,8 @@ def queue(action: Literal["pause", "resume", "retry", "clear"]):
         worker.resume()
     else:
         with db.connect() as c:
+            # A finished video that was only queued for another try keeps its transcript.
+            c.execute("UPDATE videos SET status='ok' WHERE status='pending' AND id IN (SELECT video_id FROM transcripts)")
             c.execute("DELETE FROM videos WHERE status='pending'")
             c.execute("DELETE FROM sources WHERE id NOT IN (SELECT source_id FROM source_videos)")
     return worker.status()
@@ -203,7 +213,8 @@ def check_source(source_id: int):
 def delete_source(source_id: int):
     with db.connect() as c:
         c.execute("DELETE FROM videos WHERE id IN (SELECT video_id FROM source_videos WHERE source_id=?) AND id NOT IN "
-                  "(SELECT video_id FROM source_videos WHERE source_id<>?)", (source_id, source_id))
+                  "(SELECT video_id FROM source_videos WHERE source_id<>?) "
+                  "AND alone=0", (source_id, source_id))
         c.execute("DELETE FROM sources WHERE id=?", (source_id,))
     return {"ok": True}
 
@@ -340,20 +351,24 @@ def generate(body: DraftBody):
 
 
 def stream_reply(pieces, keep):
-    """Send text as it is written, one JSON object per line, and store it only once complete."""
-    def lines():
+    """
+    Send text as it is written, one JSON object per line, and store it only once complete.
+    If the reader leaves, the request to Claude is closed so it doesn't keep writing.
+    """
+    async def lines():
         text = ""
         try:
-            for piece in pieces:
+            while (piece := await run_in_threadpool(next, pieces, None)) is not None:
                 text += piece
                 yield json.dumps({"text": piece}) + "\n"
+            yield json.dumps({"saved": await run_in_threadpool(keep, text)}) + "\n"
         except RuntimeError as e:
             yield json.dumps({"error": str(e)}) + "\n"
-            return
         except Exception as e:
             yield json.dumps({"error": f"Something went wrong while writing: {type(e).__name__}"}) + "\n"
-            return
-        yield json.dumps({"saved": keep(text)}) + "\n"
+        finally:
+            if hasattr(pieces, "close"):
+                pieces.close()
 
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 

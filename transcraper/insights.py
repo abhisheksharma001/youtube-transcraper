@@ -17,7 +17,7 @@ MAX_WORDS = 45
 NUMBER = re.compile(
     r"(?:[$₹€£]\s?\d)|\d[\d,.]*\s?(?:%|percent|प्रतिशत|x\b|k\b|m\b|million|billion|lakh|crore|लाख|करोड़|हज़ार|हजार|"
     r"times|years?|months?|weeks?|days?|hours?|minutes?|people|users|customers|साल|महीने|दिन|घंटे|मिनट|लोग)|\b\d{2,}\b|"
-    r"\b(?:million|billion|percent|lakh|crore)\b", re.I)
+    r"\b(?:million|billion|percent|lakh|crore)\b|(?<![\u0900-\u097f])(?:लाख|करोड़|हज़ार|हजार|प्रतिशत)", re.I)
 QUESTION_START = re.compile(
     r"^(?:(?:so|and|but|now|okay|ok)\s+)?(?:(?:why|how|what|when|where|who|which)\s+(?:do|does|did|is|are|was|were|can|"
     r"could|should|would|will|if|about|makes?|happens?)|(?:do|did|have|are|can) you|kya|kyun?|kaise|क्या|क्यों|कैसे)\b", re.I)

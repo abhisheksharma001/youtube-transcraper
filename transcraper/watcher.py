@@ -18,7 +18,9 @@ def check(source_id: int) -> dict:
         raise youtube.LinkError("Only channels and playlists can be checked for new videos.")
     waiting = db.counts()["pending"]
     try:
-        listing = youtube.list_videos(s["kind"], s["url"], LATEST, db.get_settings()["proxy_url"])
+        # Playlists grow at the bottom, so only a channel can be cut down to its newest videos.
+        limit = LATEST if s["kind"] == "channel" else 0
+        listing = youtube.list_videos(s["kind"], s["url"], limit, db.get_settings()["proxy_url"])
         result = db.add_source(s["url"], listing["title"], s["kind"], listing["videos"], requeue="recent")
         error = None
     except youtube.LinkError as e:

@@ -75,7 +75,7 @@ def build_index():
 # ---- finding evidence -----------------------------------------------------
 
 def query_terms(text: str) -> list:
-    words = list(dict.fromkeys(tokens(text)))
+    words = list(dict.fromkeys(tokens(text) + re.findall(r"\d+", text)))  # tokens() drops bare numbers
     return [w for w in words if w not in GRAMMAR] or words
 
 
@@ -247,7 +247,7 @@ def compare() -> dict:
         for t in repeated_topics(others, lift)[:150]:
             t["mine"] = c.execute(
                 "SELECT COUNT(DISTINCT k.video_id) FROM chunks_fts JOIN chunks k ON k.id=chunks_fts.rowid "
-                f"WHERE chunks_fts MATCH ? AND k.kind='para' AND k.video_id IN ({marks})", (f'"{t["term"]}"*',)).fetchone()[0]
+                f"WHERE chunks_fts MATCH ? AND k.kind='para' AND k.video_id IN ({marks})", (_match([t["term"]]),)).fetchone()[0]
             (shared if t["mine"] else gaps).append(t)
     order = lambda t: (-(t["lift"] or 0), -t["videos"])
     return {"mine": len(mine), "others": len(others), "transcripts": transcripts,

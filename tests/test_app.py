@@ -237,3 +237,77 @@ def test_empty_details_are_not_stored(monkeypatch):
     monkeypatch.setattr(youtube, "_ydl", lambda *a, **k: fake())
     with pytest.raises(youtube.LinkError):
         youtube.fetch_details("abcdefghijk")
+
+
+def test_abandoned_draft_stops_the_request():
+    import asyncio
+    closed = []
+
+    def pieces():
+        try:
+            while True:
+                yield "word "
+        finally:
+            closed.append(True)
+
+    async def leave_early():
+        reply = server.stream_reply(pieces(), lambda text: pytest.fail("saved an unfinished draft"))
+        assert "word" in await anext(reply.body_iterator)
+        await reply.body_iterator.aclose()
+    asyncio.run(leave_early())
+    assert closed == [True]
+
+
+@pytest.mark.parametrize("reason", ["max_tokens", "model_context_window_exceeded"])
+def test_cut_off_drafts_are_not_called_finished(monkeypatch, reason):
+    import anthropic
+
+    class Reply:
+        text_stream = ["half"]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def get_final_message(self):
+            return type("M", (), {"stop_reason": reason})
+    fake = type("C", (), {"beta": type("B", (), {"messages": type("M", (), {"stream": staticmethod(lambda **k: Reply())})})})
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **k: fake)
+    with pytest.raises(RuntimeError, match="length limit"):
+        list(studio.stream("r", "m", "q", {"anthropic_api_key": "k", "model": ""}))
+
+
+def test_deleting_a_collection_keeps_videos_added_on_their_own(client):
+    link = lambda i: {"id": f"video{i:06}", "title": "t"}
+    db.add_source("", "", "video", [link(1)])
+    a = db.add_source("a", "A", "playlist", [link(1), link(2), link(3)])["source_id"]
+    b = db.add_source("b", "B", "playlist", [link(2)])["source_id"]
+    db.add_source("", "", "video", [link(3)])  # pasted after the playlist
+    client.delete(f"/api/sources/{a}"), client.delete(f"/api/sources/{b}")
+    assert {v["id"] for v in client.get("/api/videos").json()["videos"]} == {"video000001", "video000003"}
+
+
+def test_clearing_the_queue_keeps_finished_transcripts(client):
+    db.add_source("", "", "video", [{"id": "video000001", "title": "t"}])
+    db.store_transcripts("video000001", [{"lang": "en", "label": "English", "auto": True, "segments": EN}])
+    client.post("/api/videos/video000001/retry")
+    client.post("/api/queue/clear")
+    assert client.get("/api/videos/video000001").json()["tracks"]
+
+
+def test_import_survives_odd_values(client):
+    items = [{"video_url": f"https://youtu.be/ddddddddd{i:02}", "english_transcript": "hello", "title": t, "channel": {"a": 1}}
+             for i, t in enumerate([["x"], "cut \ud83d", None, 7])]
+    import json
+    r = client.post("/api/import-file", content=json.dumps({"name": "odd", "items": items}), headers={"content-type": "application/json"})
+    assert r.status_code == 200 and db.counts()["ok"] == 4
+
+
+def test_same_link_added_twice_at_once(client):
+    from concurrent.futures import ThreadPoolExecutor
+    for i in range(15):
+        with ThreadPoolExecutor(4) as pool:
+            added = list(pool.map(lambda _: db.add_source("", "", "video", [{"id": f"race{i:07}", "title": "t"}])["added"], range(4)))
+        assert sorted(added) == [0, 0, 0, 1]

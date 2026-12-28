@@ -8,10 +8,10 @@ It runs on your own computer. Transcripts, highlights and prompts need no API ke
 
 ## Start
 
-You need Python 3.10 or newer.
+You need Python 3.10 or newer. Check with `python3 --version`. If it shows 3.9 or older (the one that comes with a Mac's developer tools), install a newer one from [python.org](https://www.python.org/downloads/) and open a new Terminal window.
 
 ```bash
-python -m venv venv
+python3 -m venv venv          # Windows: python -m venv venv
 source venv/bin/activate      # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 python app.py
@@ -43,6 +43,8 @@ pip install -r requirements-meaning.txt
 ```
 
 Restart the app and turn it on in Settings. It downloads a 240 MB model once, then runs on your computer.
+
+If pip stops with an error about `onnxruntime`, your Python is newer than that library supports yet (Python 3.15 at the time of writing). Nothing was changed, and the rest of the app works as before.
 
 ## Command line
 

@@ -50,6 +50,36 @@ def test_question_words_that_carry_meaning_are_searched():
     assert research.query_terms("How long does it take to build a habit?") == ["long", "take", "build", "habit"]
 
 
+def test_hindi_number_words_are_numbers():
+    from transcraper.insights import NUMBER
+    assert all(NUMBER.search(t) for t in ("दो करोड़ लोग", "दस हज़ार रुपये", "तीन प्रतिशत लोग", "५० लोग"))
+    assert not any(NUMBER.search(t) for t in ("हर दिन", "तालाब में"))
+
+
+def test_numbers_can_be_searched(client):
+    seed()
+    assert research.query_terms("80/20 rule") == ["rule", "80", "20"]
+    assert "20 percent" in research.find("20")[0]["text"]
+
+
+def test_short_topics_do_not_match_longer_words(client):
+    other = [{"id": f"other{i:06}", "title": "o", "channel": "O"} for i in range(2)]
+    db.add_source("o", "O", "channel", other)
+    mine = db.add_source("m", "M", "channel", [{"id": "minee000000", "title": "m", "channel": "M"}])["source_id"]
+    track = lambda *lines: [{"lang": "hi", "label": "Hindi", "auto": True, "segments": segs(*lines)}]
+    for v in other:
+        db.store_transcripts(v["id"], track("योग से शांति मिलती", "योग रोज़ कीजिए", "योग सरल साधना"))
+    db.store_transcripts("minee000000", track("समाज में योगदान दीजिए"))
+    client.put(f"/api/sources/{mine}", json={"mine": True})
+    r = client.get("/api/research/compare").json()
+    assert "योग" in [t["term"] for t in r["gaps"]] and "योग" not in [t["term"] for t in r["shared"]]
+
+
+def test_everyday_hindi_words_are_not_topics():
+    from transcraper.insights import topics
+    assert [t["term"] for t in topics("सबसे पहले निवेश हम सबसे ज़्यादा निवेश आपको निवेश", 5)][0] == "निवेश"
+
+
 def test_patterns_do_not_compare_tiny_channels(client):
     channel(3)
     p = client.get("/api/research/patterns").json()

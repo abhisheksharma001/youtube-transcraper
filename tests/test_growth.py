@@ -160,3 +160,43 @@ def test_first_version_libraries_are_upgraded(tmp_path, monkeypatch):
     db.init()
     assert db.get_video("abcdefghijk")["published"] is None
     assert research.watchlist() == {"sources": [], "videos": []}
+
+
+@pytest.mark.parametrize("body,expected", [
+    ('<transcript><text start="0.5" dur="2">नमस्ते दोस्तों</text></transcript>', "नमस्ते दोस्तों"), ("", youtube.Blocked)])
+def test_real_caption_library_with_faked_replies(monkeypatch, body, expected):
+    """Runs the installed library itself; only the network is replaced."""
+    import requests
+    tracks = [{"baseUrl": "https://www.youtube.com/api/timedtext?v=x&lang=hi", "name": {"runs": [{"text": "Hindi (auto-generated)"}]},
+               "languageCode": "hi", "kind": "asr"}]
+    player = {"playabilityStatus": {"status": "OK"},
+              "captions": {"playerCaptionsTracklistRenderer": {"captionTracks": tracks, "translationLanguages": []}}}
+
+    class Reply:
+        status_code = 200
+
+        def __init__(self, text=""):
+            self.text = text
+
+        def json(self):
+            return player
+
+        def raise_for_status(self):
+            pass
+    monkeypatch.setattr(requests.Session, "get", lambda self, url, **k: Reply('"INNERTUBE_API_KEY": "abc"' if "/watch" in url else body))
+    monkeypatch.setattr(requests.Session, "post", lambda self, url, **k: Reply())
+    if isinstance(expected, str):
+        track, = youtube.fetch_captions("abcdefghijk", ["hi", "en"])
+        assert track["segments"][0]["text"] == expected and track["label"] == "Hindi" and track["auto"]
+    else:
+        with pytest.raises(expected):
+            youtube.fetch_captions("abcdefghijk", ["hi", "en"])
+
+
+@pytest.mark.parametrize("kind,limit", [("channel", watcher.LATEST), ("playlist", 0)])
+def test_watched_playlists_are_read_to_the_end(client, monkeypatch, kind, limit):
+    sid = db.add_source("u", "U", kind, [{"id": "video000000", "title": "v"}])["source_id"]
+    asked = []
+    monkeypatch.setattr(youtube, "list_videos", lambda k, url, n, proxy: asked.append(n) or {"title": "U", "videos": []})
+    watcher.check(sid)
+    assert asked == [limit]

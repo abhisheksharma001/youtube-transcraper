@@ -120,15 +120,22 @@ def stream(rules, material, request, settings):
             final = reply.get_final_message()
         if final.stop_reason == "refusal":
             raise RuntimeError("Claude declined to write this one. Try another format or request.")
-        if final.stop_reason == "max_tokens":
+        if final.stop_reason in ("max_tokens", "model_context_window_exceeded"):
             raise RuntimeError("The draft hit the length limit and stopped early.")
     except anthropic.AuthenticationError as e:
         raise RuntimeError("Your Anthropic API key was rejected. Check it in Settings.") from e
     except anthropic.RateLimitError as e:
         raise RuntimeError("Anthropic’s rate limit was reached. Wait a minute and try again.") from e
     except anthropic.APIStatusError as e:
-        raise RuntimeError(f"Claude couldn’t finish: {e.message}") from e
+        # The SDK's own message adds request ids and paths that mean nothing to the reader.
+        error = e.body.get("error") if isinstance(e.body, dict) else None
+        detail = error.get("message") if isinstance(error, dict) else None
+        raise RuntimeError(f"Claude couldn’t finish: {detail or e.message}") from e
     except anthropic.APIConnectionError as e:
         raise RuntimeError("Couldn’t reach Anthropic. Check your internet connection.") from e
     except anthropic.AnthropicError as e:
+        raise RuntimeError("No Anthropic API key found. Add one in Settings.") from e
+    except TypeError as e:
+        if "authentication method" not in str(e):  # how the SDK reports missing credentials
+            raise
         raise RuntimeError("No Anthropic API key found. Add one in Settings.") from e

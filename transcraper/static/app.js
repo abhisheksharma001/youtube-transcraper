@@ -166,7 +166,7 @@ async function library() {
     const active = list.find(s => s.id === +filters.source);
     sources.replaceChildren(h('h2', {style: 'margin:0 0 10px 10px'}, 'Collections'), h('ul', {}, item('', 'Everything'), list.map(s => item(s.id, s.title, s.videos))),
       active ? h('button.plain.small', {style: 'color:var(--bad);margin-top:12px', onclick: act(async () => {
-        if (await ask(`Delete “${active.title}”?`, `Its ${many(active.videos, 'video')} and transcripts will be deleted, except any that are also in another collection. Saved items stay.`, 'Delete')) { await send('sources/' + active.id, 'DELETE'); filters.source = ''; refresh(); pollQueue(); }
+        if (await ask(`Delete “${active.title}”?`, `Its ${many(active.videos, 'video')} and transcripts will be deleted, except any you added on their own or that are in another collection. Saved items stay.`, 'Delete')) { await send('sources/' + active.id, 'DELETE'); filters.source = ''; refresh(); pollQueue(); }
       })}, 'Delete this collection') : '');
   }
 
@@ -386,7 +386,7 @@ async function writeInto(out, path, body, doneText) {
   let buf = '', text = '', ok = false, error = 'The connection dropped before the draft was finished.';
   try {
     const reader = (await api(path, 'POST', body)).body.pipeThrough(new TextDecoderStream()).getReader();
-    const handle = l => { const m = JSON.parse(l); if (m.text) { text += m.text; draft.textContent = text; state.textContent = 'Writing…'; } else if (m.error) error = m.error; else ok = true; };
+    const handle = l => { const m = JSON.parse(l); if ('text' in m) { text += m.text; draft.textContent = text; state.textContent = 'Writing…'; } else if (m.error) error = m.error; else ok = true; };
     for (;;) { const {done, value} = await reader.read(); if (done) break; buf += value; const parts = buf.split('\n'); buf = parts.pop(); parts.filter(Boolean).forEach(handle); }
   } catch (e) { if (!text && e.message) error = e.message; }
   state.textContent = ok ? doneText : error;
