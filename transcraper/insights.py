@@ -28,11 +28,38 @@ STRONG = re.compile(
     r"sabse|zaroori|galti|zindagi|kabhi|hamesha|sach|paisa|asli)\b|"
     r"सबसे|ज़रूरी|जरूरी|गलती|ग़लती|ज़िंदगी|जिंदगी|जीवन|कभी|हमेशा|सच|पैसा|सफलता|असली|याद रख", re.I)
 YOU = re.compile(r"\b(?:you|your|aap|aapko|tum)\b|आप|तुम", re.I)
+REQUEST = re.compile(
+    r"\b(?:please (?:make|do|explain|cover|share|tell)|make (?:a|another|more) videos?|video (?:on|about) |part (?:2|two)|"
+    r"can you (?:make|do|explain|cover)|how (?:do|can|to|should)|which (?:one|app|book)|waiting for|"
+    r"video (?:banao|banaiye|banaye|bana do)|kaise|kese|kab|kyu|kyun|kyon|kahan|kaha se|kaun|kaunsa|bataiye|batao|bataye|batayen|kripya)\b|"
+    r"वीडियो बना|बताइए|बताइये|बताएं|बताओ|कृपया|(?<![\u0900-\u097f])(?:कैसे|क्यों|कहाँ|कहां|कौन|कब)(?![\u0900-\u097f])", re.I)
+# Blessings and greetings fill devotional channels. They are kind, but they say nothing about the video.
+GREETINGS = set("""
+radha radhe radhey radheshyam krishna krsna hare hari shri shree sri ji jai jay ram sita sitaram shyam shiv har mahadev hanuman
+harivansh harivansha vallabh vallabha ballabh maa durga om namah namo guru gurudev guruji satguru sadguru sadgurudev satgurudev
+gurudeva maharaj baba bhagwan bhagavan bagvan bhagvan prabhu mahaprabhu rani lal koti pranam pranaam parnam naman dandvat
+charan charno charnon charanon crno mein param param pujya poojya pujay first nice good great super video love bless god amen
+thanks thank you sir bhai bro wow beautiful
+राधा राधे राधेश्याम कृष्ण हरे हरि श्री जी जय जै राम सीता सीताराम श्याम शिव हर महादेव हनुमान हरिवंश वल्लभ राधावल्लभ मां माँ
+दुर्गा ॐ नमः नमो गुरु गुरुदेव गुरुजी सतगुरु सद्गुरु सद्गुरुदेव महाराज बाबा भगवान प्रभु रानी लाल कोटि प्रणाम नमन दंडवत साष्टांग
+चरण चरणों चरणो परम पूज्य हित
+""".split())
 FILLER = re.compile(r"\b(?:um|uh|you know|like and subscribe|subscribe|link in the description|sponsor)\b|सब्सक्राइब", re.I)
 
 
 def joined(segments: list) -> str:
     return " ".join(s["text"] for s in segments)
+
+
+def is_request(comment: str) -> bool:
+    """A viewer asking something or asking for something."""
+    return "?" in comment or "？" in comment or bool(REQUEST.search(comment))
+
+
+def says_something(comment: str) -> bool:
+    """False for greetings, blessings and lone emoji."""
+    from .stopwords import HI_STOPWORDS, HINGLISH_STOPWORDS
+    return len({w for w in tokens(comment) if len(w) > 2} - GREETINGS - HI_STOPWORDS - HINGLISH_STOPWORDS) >= 3
 
 
 def _offsets(segments):

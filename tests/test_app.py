@@ -28,6 +28,8 @@ def client(tmp_path, monkeypatch):
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(server.worker, "start", lambda: None)
+    monkeypatch.setattr(server.watcher, "start", lambda: None)
+    monkeypatch.setattr(server.meaning, "loop", lambda: None)
     with TestClient(server.app) as c:
         yield c
 

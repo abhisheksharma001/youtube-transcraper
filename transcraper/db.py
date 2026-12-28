@@ -40,6 +40,21 @@ CREATE TRIGGER IF NOT EXISTS chunks_added AFTER INSERT ON chunks BEGIN
   INSERT INTO chunks_fts(rowid, text) VALUES(new.id, new.text); END;
 CREATE TRIGGER IF NOT EXISTS chunks_removed AFTER DELETE ON chunks BEGIN
   INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES('delete', old.id, old.text); END;
+CREATE TABLE IF NOT EXISTS vectors(
+  chunk_id INTEGER PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE, vec BLOB);
+CREATE TABLE IF NOT EXISTS comments(  -- no names: what was said matters here, not who said it
+  id INTEGER PRIMARY KEY, video_id TEXT REFERENCES videos(id) ON DELETE CASCADE,
+  text TEXT, likes INTEGER, ask INTEGER);
+CREATE INDEX IF NOT EXISTS idx_comments ON comments(video_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS comments_fts USING fts5(text, content='comments', content_rowid='id',
+  tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co Mn Mc'");
+CREATE TRIGGER IF NOT EXISTS comments_added AFTER INSERT ON comments BEGIN
+  INSERT INTO comments_fts(rowid, text) VALUES(new.id, new.text); END;
+CREATE TRIGGER IF NOT EXISTS comments_removed AFTER DELETE ON comments BEGIN
+  INSERT INTO comments_fts(comments_fts, rowid, text) VALUES('delete', old.id, old.text); END;
+CREATE TABLE IF NOT EXISTS views_log(
+  video_id TEXT REFERENCES videos(id) ON DELETE CASCADE, at REAL, views INTEGER);
+CREATE INDEX IF NOT EXISTS idx_views_log ON views_log(video_id, at);
 CREATE TABLE IF NOT EXISTS projects(
   id INTEGER PRIMARY KEY, question TEXT, notes TEXT NOT NULL DEFAULT '', source_id INTEGER,
   brief TEXT, refs TEXT, created REAL);
@@ -50,6 +65,12 @@ CREATE INDEX IF NOT EXISTS idx_videos_queue ON videos(status, priority DESC, seq
 CREATE INDEX IF NOT EXISTS idx_sv_video ON source_videos(video_id);
 """
 
+# Columns added after the first release, for libraries that already exist.
+ADDED = [("videos", "published", "REAL"), ("videos", "comments_at", "REAL"),
+         ("sources", "watch", "INTEGER NOT NULL DEFAULT 0"), ("sources", "mine", "INTEGER NOT NULL DEFAULT 0"),
+         ("sources", "checked", "REAL"), ("sources", "check_error", "TEXT"),
+         ("evidence", "kind", "TEXT NOT NULL DEFAULT 'transcript'")]
+
 DEFAULTS = {
     "languages": ["en", "hi"],
     "delay": 3.0,
@@ -57,6 +78,7 @@ DEFAULTS = {
     "anthropic_api_key": "",
     "model": "claude-opus-5-6",
     "voice": "",
+    "meaning": False,
 }
 
 
@@ -69,6 +91,9 @@ def init():
     with connect() as c:
         c.execute("PRAGMA journal_mode=WAL")
         c.executescript(SCHEMA)
+        for table, column, kind in ADDED:
+            if column not in {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
     try:
         # The settings table can hold an API key and proxy password.
         os.chmod(db_path(), 0o600)
@@ -112,8 +137,11 @@ def save_settings(values: dict):
 
 # ---- importing ------------------------------------------------------------
 
-def add_source(url: str, title: str, kind: str, videos: list) -> dict:
-    """Add videos to the library. Finished videos are kept; failed ones are queued again."""
+def add_source(url: str, title: str, kind: str, videos: list, requeue: str = "all") -> dict:
+    """
+    Add videos to the library. Finished videos are kept and failed ones are queued again.
+    With requeue="recent", only new uploads are: their captions often arrive a day late.
+    """
     now = time.time()
     # Someone pasting a link or two shouldn't wait behind a 1,500-video channel.
     priority = 1 if len(videos) <= 5 else 0
@@ -130,17 +158,21 @@ def add_source(url: str, title: str, kind: str, videos: list) -> dict:
             seq += 1
             exists = c.execute("SELECT 1 FROM videos WHERE id=?", (v["id"],)).fetchone()
             if exists:
+                c.execute("UPDATE videos SET views=COALESCE(?,views), published=COALESCE(published,?) WHERE id=?",
+                          (v.get("views"), v.get("published"), v["id"]))
                 c.execute(
-                    "UPDATE videos SET priority=MAX(priority,?), "
-                    "status=CASE WHEN status='ok' THEN 'ok' ELSE 'pending' END, error=NULL WHERE id=?",
-                    (priority, v["id"]))
+                    "UPDATE videos SET priority=MAX(priority,?), status='pending', error=NULL "
+                    "WHERE id=? AND status<>'ok' AND (?='all' OR added>?)",
+                    (priority, v["id"], requeue, now - 3 * 86400))
             else:
                 added += 1
                 c.execute(
-                    "INSERT INTO videos(id,title,channel,duration,views,priority,seq,added) "
-                    "VALUES(?,?,?,?,?,?,?,?)",
+                    "INSERT INTO videos(id,title,channel,duration,views,published,priority,seq,added) "
+                    "VALUES(?,?,?,?,?,?,?,?,?)",
                     (v["id"], v.get("title") or v["id"], v.get("channel"), v.get("duration"),
-                     v.get("views"), priority, seq, now))
+                     v.get("views"), v.get("published"), priority, seq, now))
+            if v.get("views") is not None:
+                c.execute("INSERT INTO views_log VALUES(?,?,?)", (v["id"], now, v["views"]))
             if source_id:
                 c.execute("INSERT OR IGNORE INTO source_videos VALUES(?,?)", (source_id, v["id"]))
     return {"source_id": source_id, "found": len(videos), "added": added}
@@ -166,6 +198,21 @@ def store_transcripts(video_id: str, tracks: list):
                 end = max(end, t["segments"][-1]["start"] + t["segments"][-1]["duration"])
         c.execute("UPDATE videos SET status='ok', error=NULL, duration=COALESCE(duration,?) WHERE id=?",
                   (end or None, video_id))
+
+
+def store_comments(video_id: str, comments: list):
+    from .insights import is_request
+    with connect() as c:
+        c.execute("DELETE FROM comments WHERE video_id=?", (video_id,))
+        c.executemany("INSERT INTO comments(video_id,text,likes,ask) VALUES(?,?,?,?)",
+                      [(video_id, m["text"], m["likes"], int(is_request(m["text"]))) for m in comments])
+        c.execute("UPDATE videos SET comments_at=? WHERE id=?", (time.time(), video_id))
+
+
+def get_comments(video_id: str) -> list:
+    with connect() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT text,likes,ask FROM comments WHERE video_id=? ORDER BY likes DESC, id", (video_id,))]
 
 
 def set_status(video_id: str, status: str, error: str = None):

@@ -148,3 +148,8 @@ textarea.question:hover{border-color:var(--line)}
 .cite{font-weight:600;text-underline-offset:3px}
 @media(max-width:900px){.patterns,.console{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:520px){.top nav a{padding-inline:7px}.bench{padding:16px;margin-inline:-8px}.ask button{width:100%}}
+.patterns>.wide{grid-column:1/-1}
+nav.tabs{overflow-x:auto}nav.tabs a{padding:10px 14px;text-decoration:none;font-weight:550;color:var(--soft);white-space:nowrap}
+nav.tabs a:hover{color:var(--ink)}nav.tabs a[aria-current]{color:var(--ink);box-shadow:inset 0 -3px var(--ink)}
+.check{display:flex;gap:10px;align-items:center;cursor:pointer}.check input{width:20px;height:20px;min-height:0;flex:none;margin:0}
+code{background:var(--fill);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}

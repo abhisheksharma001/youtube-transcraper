@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import db, exports, insights, research, studio, youtube
+from . import db, exports, insights, meaning, research, studio, watcher, youtube
 from .worker import worker
 
 STATIC = Path(__file__).parent / "static"
@@ -30,6 +30,8 @@ async def lifespan(_):
     db.init()
     threading.Thread(target=research.build_index, daemon=True, name="research-index").start()
     worker.start()
+    watcher.start()
+    threading.Thread(target=meaning.loop, daemon=True, name="meaning-index").start()
     yield
 
 
@@ -171,8 +173,30 @@ def queue(action: Literal["pause", "resume", "retry", "clear"]):
 def sources():
     with db.connect() as c:
         return [dict(r) for r in c.execute(
-            "SELECT s.id,s.title,s.kind,s.url,COUNT(sv.video_id) videos FROM sources s "
+            "SELECT s.id,s.title,s.kind,s.url,s.watch,s.mine,COUNT(sv.video_id) videos FROM sources s "
             "LEFT JOIN source_videos sv ON sv.source_id=s.id GROUP BY s.id ORDER BY s.created DESC")]
+
+
+class SourceEdit(BaseModel):
+    watch: Optional[bool] = None
+    mine: Optional[bool] = None
+
+
+@app.put("/api/sources/{source_id}")
+def edit_source(source_id: int, body: SourceEdit):
+    with db.connect() as c:
+        for key, value in body.model_dump(exclude_none=True).items():
+            if not c.execute(f"UPDATE sources SET {key}=? WHERE id=?", (int(value), source_id)).rowcount:
+                raise HTTPException(404, "That collection was deleted.")
+    return {"ok": True}
+
+
+@app.post("/api/sources/{source_id}/check")
+def check_source(source_id: int):
+    try:
+        return watcher.check(source_id)
+    except youtube.LinkError as e:
+        raise HTTPException(502, str(e))
 
 
 @app.delete("/api/sources/{source_id}")
@@ -228,9 +252,21 @@ def details(video_id: str):
         raise HTTPException(502, f"YouTube didn’t return the details: {e}")
     with db.connect() as c:
         c.execute("UPDATE videos SET details=?, title=COALESCE(?,title), channel=COALESCE(?,channel), "
-                  "duration=COALESCE(?,duration), views=COALESCE(?,views) WHERE id=?",
-                  (json.dumps(d, ensure_ascii=False), d["title"], d["channel"], d["duration"], d["views"], video_id))
+                  "duration=COALESCE(?,duration), views=COALESCE(?,views), published=COALESCE(?,published) WHERE id=?",
+                  (json.dumps(d, ensure_ascii=False), d["title"], d["channel"], d["duration"], d["views"], d.get("timestamp"), video_id))
     return d
+
+
+@app.post("/api/videos/{video_id}/comments")
+def comments(video_id: str, refresh: bool = False):
+    v = video_or_404(video_id)
+    if refresh or not v["comments_at"]:
+        try:
+            found = youtube.fetch_comments(video_id, proxy=db.get_settings()["proxy_url"])
+        except youtube.LinkError as e:
+            raise HTTPException(502, f"YouTube didn’t return the comments: {e}")
+        db.store_comments(video_id, found)
+    return db.get_comments(video_id)
 
 
 @app.get("/api/search")
@@ -384,6 +420,7 @@ class EvidenceBody(BaseModel):
     lang: str = ""
     start: Optional[float] = None
     text: str = Field(min_length=1, max_length=10000)
+    kind: Literal["transcript", "comment"] = "transcript"
 
 
 class NoteBody(BaseModel):
@@ -407,8 +444,25 @@ def research_patterns(source: Optional[int] = None):
 
 
 @app.get("/api/research/find")
-def research_find(q: str, source: Optional[int] = None):
-    return {"terms": research.query_terms(q), "results": research.find(q, source)}
+def research_find(q: str, source: Optional[int] = None, kind: Literal["transcript", "comment"] = "transcript"):
+    search = research.find_comments if kind == "comment" else research.find
+    return {"terms": research.query_terms(q), "results": search(q, source),
+            "meaning": kind == "transcript" and meaning.enabled()}
+
+
+@app.get("/api/research/audience")
+def research_audience(source: Optional[int] = None):
+    return research.audience(source)
+
+
+@app.get("/api/research/watchlist")
+def research_watchlist():
+    return research.watchlist()
+
+
+@app.get("/api/research/compare")
+def research_compare():
+    return research.compare()
 
 
 @app.get("/api/projects")
@@ -448,7 +502,7 @@ def delete_project(project_id: int):
 @app.post("/api/projects/{project_id}/evidence")
 def pin(project_id: int, body: EvidenceBody):
     project_or_404(project_id)
-    return {"id": research.add_evidence(project_id, video_or_404(body.video_id), body.lang, body.start, body.text)}
+    return {"id": research.add_evidence(project_id, video_or_404(body.video_id), body.lang, body.start, body.text, body.kind)}
 
 
 @app.put("/api/evidence/{evidence_id}")
@@ -503,6 +557,7 @@ class SettingsBody(BaseModel):
     anthropic_api_key: Optional[str] = None
     model: Optional[str] = None
     voice: Optional[str] = Field(None, max_length=4000)
+    meaning: Optional[bool] = None
 
 
 @app.get("/api/settings")
@@ -511,7 +566,7 @@ def read_settings():
     # Secrets go in but never come back out.
     return {"languages": s["languages"], "delay": s["delay"], "model": s["model"], "voice": s["voice"],
             "models": studio.MODELS, "has_key": bool(s["anthropic_api_key"]), "has_proxy": bool(s["proxy_url"]),
-            "ai_ready": studio.ready(s)}
+            "ai_ready": studio.ready(s), "meaning": meaning.status()}
 
 
 @app.put("/api/settings")
@@ -529,7 +584,10 @@ def write_settings(body: SettingsBody):
     for key in ("proxy_url", "anthropic_api_key"):
         if key in values:
             values[key] = values[key].strip()
+    if values.get("meaning") and not meaning.installed():
+        raise HTTPException(400, "Install it first: pip install fastembed")
     db.save_settings(values)
+    meaning.wake()
     return read_settings()
 
 

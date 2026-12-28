@@ -324,8 +324,8 @@ async function videoPage(id, params) {
 
   // Side panel
   const panel = h('div.panel', {role: 'tabpanel', tabindex: 0});
-  const save = (t, start) => act(async () => {
-    if (saveTo.project) { await send(`projects/${saveTo.project}/evidence`, 'POST', {video_id: id, lang: v.lang, text: t, start}); toast('Added to your research'); }
+  const save = (t, start, kind = 'transcript') => act(async () => {
+    if (saveTo.project) { await send(`projects/${saveTo.project}/evidence`, 'POST', {video_id: id, lang: v.lang, text: t, start, kind}); toast('Added to your research'); }
     else { await send('saved', 'POST', {video_id: id, text: t, start}); toast('Saved'); }
   });
   const projects = await get('projects');
@@ -344,6 +344,7 @@ async function videoPage(id, params) {
         h('div.row', {}, h('button.plain', {onclick: () => { show(c.from); player.seek(c.start); }}, 'Play'), h('button.plain', {onclick: () => copy(watch(id, c.start), 'Link copied')}, 'Copy link'), h('button.plain', {onclick: () => copy(c.text)}, 'Copy text'), h('button.plain', {onclick: save(c.text, c.start)}, 'Save'))))),
       ...Object.keys(TAGS).map(t => group(TAGS[t][0], P.filter(p => p.tag === t).slice(0, 40).map(line)))],
     Create: () => createPanel(v),
+    Comments: () => commentsPanel(v, save),
     Details: () => {
       const box = h('div', {style: 'display:grid;gap:18px'}, h('p.soft', {}, 'Loading from YouTube…'));
       const load = act(async () => {
@@ -372,7 +373,7 @@ async function videoPage(id, params) {
     panel.replaceChildren(built[t]);
     panel.scrollTop = 0;
   }
-  openTab('Highlights');
+  openTab(params.get('tab') === 'comments' ? 'Comments' : 'Highlights');
   main.replaceChildren(h('div.video', {}, head, h('article', {}, bar, text), h('aside.side', {'aria-label': 'Player and tools'}, player.box, tabRow, panel)));
   onProgress = null;
   if (params.has('t')) { const i = P.findIndex(p => p.end > +params.get('t')); if (i >= 0) requestAnimationFrame(() => show(i)); }
@@ -392,6 +393,23 @@ async function writeInto(out, path, body, doneText) {
   if (!ok) state.className = 'bad';
   if (!text) draft.remove();
   return {text, ok};
+}
+
+function commentsPanel(v, save) {
+  const box = h('div', {style: 'display:grid;gap:16px'});
+  const load = async refresh => {
+    box.replaceChildren(h('p.soft', {role: 'status'}, 'Loading comments from YouTube…'));
+    try {
+      const all = await send(`videos/${v.id}/comments${refresh ? '?refresh=true' : ''}`, 'POST');
+      const asks = all.filter(c => c.ask), rest = all.filter(c => !c.ask);
+      const list = (title, items) => items.length ? h('section', {}, h('h2', {}, `${title} (${items.length})`), h('ul', {}, items.map(c => h('li.item', {}, h('p.desc', {}, c.text),
+        h('div.row', {}, c.likes > 0 && h('span.small.soft', {style: 'margin-left:10px'}, many(c.likes, 'like')), h('button.plain', {onclick: () => copy(c.text)}, 'Copy'), h('button.plain', {onclick: save(c.text, null, 'comment')}, 'Save')))))) : null;
+      fill(box, all.length ? h('p.small.soft', {}, `The top ${many(all.length, 'comment')}, without names.`) : h('p.soft', {}, 'No comments, or they’re turned off for this video.'),
+        list('Questions and requests', asks), list('Other top comments', rest), h('div', {}, h('button', {onclick: () => load(true)}, 'Load again')));
+    } catch (e) { box.replaceChildren(h('p', {}, e.message), h('div', {}, h('button', {onclick: () => load(refresh)}, 'Try again'))); }
+  };
+  load(false);
+  return box;
 }
 
 function createPanel(v) {
@@ -423,8 +441,8 @@ function createPanel(v) {
 // ---- research --------------------------------------------------------------
 
 const scope = {source: ''};
-const at = r => `#/v/${r.video_id}?lang=${r.lang || ''}${r.start != null ? '&t=' + r.start : ''}`;
-const lift = n => n == null ? null : h('span.lift', {class: n >= 1.5 ? 'lift up' : 'lift', title: 'Views compared with the channel’s typical video in your library'}, `${n}×`);
+const at = r => r.kind === 'comment' ? `#/v/${r.video_id}?tab=comments` : `#/v/${r.video_id}?lang=${r.lang || ''}${r.start != null ? '&t=' + r.start : ''}`;
+const lift = n => n == null ? null : h('span.lift', {class: n >= 1.5 ? 'lift up' : 'lift', title: 'Views compared with this channel’s other videos from around the same time'}, `${n}×`);
 const scopePicker = (sources, current, onpick) => h('select#scope', {'aria-label': 'Which videos', onchange: e => onpick(e.target.value)}, h('option', {value: ''}, 'All videos'), sources.map(s => h('option', {value: String(s.id), selected: String(s.id) === String(current)}, s.title)));
 
 async function startProject(question) {
@@ -432,8 +450,73 @@ async function startProject(question) {
   location.hash = '#/research/' + id;
 }
 
-async function researchPage() {
-  const [sources, projects] = await Promise.all([get('sources'), get('projects')]);
+const noComments = new Set();  // videos whose comments failed to load, tried last
+const VIEWS = {'': 'Patterns', audience: 'Audience', watchlist: 'Watchlist', compare: 'Your channel'};
+const ago = t => { const d = (Date.now() / 1000 - t) / 86400; return d < 1 / 24 ? 'just now' : d < 1 ? many(Math.floor(d * 24), 'hour') + ' ago' : d < 14 ? many(Math.floor(d), 'day') + ' ago' : new Date(t * 1000).toLocaleDateString(undefined, {dateStyle: 'medium'}); };
+const topicBars = topics => {
+  const most = Math.max(1, ...topics.map(t => t.videos));
+  return h('ul.topics', {}, topics.map(t => h('li', {}, h('button', {title: 'Research this topic', onclick: act(() => startProject(`What do these videos say about ${t.term}?`))}, h('i', {style: `width:${100 * t.videos / most}%`}), h('span', {}, t.term), h('span', {}, t.videos), lift(t.lift)))));
+};
+
+/** What viewers ask for and agree with. */
+async function audienceView(box, reload) {
+  const d = await get('research/audience' + (scope.source ? '?source=' + scope.source : ''));
+  const state = h('span.soft', {role: 'status'});
+  const collect = h('button', {class: d.comments ? '' : 'main', onclick: act(async () => {
+    let done = 0, failed = 0, inRow = 0, why = '';
+    for (const id of d.next.toSorted((a, b) => noComments.has(a) - noComments.has(b))) {
+      if (!collect.isConnected) return;
+      state.textContent = `Reading comments: ${done} of ${d.next.length}`;
+      try { await send(`videos/${id}/comments`, 'POST'); done++; inRow = 0; }
+      catch (e) { noComments.add(id); failed++; why = e.message; if (++inRow === 3) break; }
+    }
+    if (failed) toast(done ? `Collected from ${many(done, 'video')}. ${many(failed, 'video')} didn’t load; try again later.` : why);
+    if (collect.isConnected) await reload();
+  })}, d.next.length === 1 ? 'Collect from 1 more video' : `Collect from ${d.next.length} more videos`);
+  const list = (title, note, rows, none) => h('section', {}, h('h2', {}, title), h('p.small.soft', {}, note), rows.length ? h('ul', {}, rows.map(r => h('li.item', {}, h('p.desc', {}, r.text),
+    h('p.small.soft', {}, r.likes > 0 && many(r.likes, 'like') + ' · ', h('a', {href: at(r)}, r.title)),
+    h('div.row', {}, h('button.plain', {onclick: () => copy(r.text)}, 'Copy'), h('button.plain', {onclick: act(() => startProject(r.text.slice(0, 500)))}, 'Research this'))))) : h('p.item', {}, none));
+  fill(box, h('div.row.wide', {}, d.next.length > 0 && collect, state, h('span.soft', {}, d.videos ? `Top comments from ${many(d.videos, 'video')} so far.` : 'Top comments show what viewers want next. Names aren’t kept.', d.next.length > 0 && ' Best performers go first.')),
+    d.videos > 0 && [list('What viewers ask for', 'Questions and requests, most liked first.', d.asks, 'No questions or requests found yet.'), list('What viewers agree with', 'Other comments, most liked first.', d.liked, 'Nothing here yet.')]);
+}
+
+/** New uploads from channels the person follows. */
+async function watchlistView(box, reload, sources) {
+  const d = await get('research/watchlist'), can = sources.filter(s => s.kind === 'channel' || s.kind === 'playlist');
+  const info = new Map(d.sources.map(s => [s.id, s]));
+  const check = act(async () => {
+    let added = 0, failed = '';
+    for (const s of d.sources) { try { added += (await send(`sources/${s.id}/check`, 'POST')).added; } catch (e) { failed = `${s.title}: ${e.message}`; } }
+    toast(failed || (added ? `Found ${many(added, 'new video')}` : 'Nothing new'));
+    pollQueue();
+    if (box.isConnected) await reload();
+  });
+  fill(box, h('section', {}, h('div.row', {}, h('h2.grow', {}, 'New in the last 3 weeks'), d.sources.length > 0 && h('button', {onclick: check}, 'Check now')),
+      d.videos.length ? h('ul', {}, d.videos.map(v => h('li.stand', {}, lift(v.lift) ?? h('span'), h('div', {}, h('a', {href: '#/v/' + v.id}, h('h3', {}, v.title)),
+        h('p.small.soft', {}, [v.channel, ago(v.published), v.views != null && compact.format(v.views) + ' views', v.gain != null && `gaining ${compact.format(v.gain)} a day`].filter(Boolean).join(' · ')))))) : h('p.item', {}, d.sources.length ? 'No recent uploads yet. Press “Check now” to look.' : 'Choose channels to watch and their new uploads appear here, with transcripts.')),
+    h('section', {}, h('h2', {}, 'Channels to watch'), h('p.small.soft', {}, 'Checked every 6 hours while Transcraper is open.'),
+      can.length ? h('ul', {}, can.map(s => h('li.item', {}, h('label.check', {}, h('input', {type: 'checkbox', checked: !!s.watch, onchange: act(async e => { await send('sources/' + s.id, 'PUT', {watch: e.target.checked}); await reload(); })}), s.title),
+        info.has(s.id) && h('p.small', {class: info.get(s.id).check_error ? 'small bad' : 'small soft'}, info.get(s.id).check_error || (info.get(s.id).checked ? 'Checked ' + ago(info.get(s.id).checked) : 'Not checked yet'))))) : h('p.item', {}, 'Add a channel in your ', h('a', {href: '#/'}, 'library'), ' first.')));
+}
+
+/** Topics other channels cover, against the person's own. */
+async function compareView(box, reload, sources) {
+  const d = await get('research/compare'), mine = sources.find(s => s.mine);
+  const picker = h('label', {}, 'Which collection is your channel?', h('select#mine', {onchange: async e => {
+    try { for (const s of sources) if (!!s.mine !== (String(s.id) === e.target.value)) await send('sources/' + s.id, 'PUT', {mine: !s.mine}); await reload(); } catch (err) { toast(err.message); }
+  }}, h('option', {value: ''}, 'Choose…'), sources.map(s => h('option', {value: String(s.id), selected: s === mine}, s.title))));
+  const list = (title, note, topics, none) => h('section', {}, h('h2', {}, title), h('p.small.soft', {}, note), topics.length ? topicBars(topics) : h('p.item', {}, none));
+  fill(box, h('div.wide', {style: 'display:grid;gap:10px;justify-items:start'}, picker,
+      !mine ? h('p.soft', {}, 'Collect your own channel and at least one other in the library, then choose yours here.')
+        : !d.others ? h('p.soft', {}, 'Now collect another channel in your library to compare with.')
+        : h('p.soft', {}, `Your ${many(d.transcripts, 'transcript')} against ${many(d.others, 'video')} from others. A topic counts as covered if any of your collected transcripts mentions it.`)),
+    mine && d.others > 0 && [list('You haven’t covered', 'Topics at least two of their videos return to, best performing first.', d.gaps, 'Nothing stands out. Collect more of their videos for a fuller picture.'),
+      list('You both cover', 'Their results on topics you already mention.', d.shared, 'No shared topics yet.')]);
+}
+
+async function researchPage(params) {
+  const view = VIEWS[params?.get('view')] ? params.get('view') : '';
+  let [sources, projects] = await Promise.all([get('sources'), get('projects')]);
   if (!sources.some(s => String(s.id) === scope.source)) scope.source = '';
   const q = h('input.grow#question', {required: true, minlength: 3, maxlength: 500, placeholder: 'What do you want to find out?', 'aria-label': 'Research question'});
   const form = h('form.import', {onsubmit: act(() => startProject(q.value))}, h('h1', {}, 'Ask a question across all your videos'),
@@ -442,24 +525,27 @@ async function researchPage() {
   const list = projects.length ? h('section', {style: 'margin-bottom:48px'}, h('h2', {}, 'Your research'), h('ul', {}, projects.map(p => h('li.item', {}, h('a', {href: '#/research/' + p.id}, h('h3', {}, p.question)),
     h('p.small.soft', {}, [p.evidence ? `${many(p.evidence, 'piece')} of evidence from ${many(p.videos, 'video')}` : 'No evidence yet', p.has_brief && 'brief written'].filter(Boolean).join(' · ')))))) : null;
   const load = async () => {
+    summary.textContent = '';
+    const other = {audience: audienceView, watchlist: watchlistView, compare: compareView}[view];
+    if (other) return other(board, async () => { sources = await get('sources'); await load(); }, sources);
     const d = await get('research/patterns' + (scope.source ? '?source=' + scope.source : ''));
     summary.textContent = `${many(d.transcripts, 'transcript')} from ${many(d.videos, 'video')}`;
     const explore = text => h('button.plain', {onclick: act(() => startProject(text))}, 'Research this');
     const row = (r, body) => h('li.item', {}, body, h('p.small.soft', {}, lift(r.lift), ' ', h('a', {href: at(r)}, r.title)), h('div.row', {}, h('button.plain', {onclick: () => copy(r.text)}, 'Copy'), explore(r.text.slice(0, 500))));
     const block = (title, note, items, none) => h('section', {}, h('h2', {}, title), h('p.small.soft', {}, note), items.length ? h('ul', {}, items.slice(0, 6), items.length > 6 && h('li', {style: 'padding-top:10px'}, h('button', {onclick: e => { const ul = e.target.closest('ul'); e.target.closest('li').remove(); ul.append(...items.slice(6)); }}, `Show ${items.length - 6} more`))) : h('p.item', {}, none));
-    const most = Math.max(1, ...d.topics.map(t => t.videos));
     if (!d.transcripts) return fill(board, h('div.empty', {}, h('h2', {}, 'Nothing to compare yet'), h('p', {}, 'Collect a channel or playlist and its patterns will appear here.'), h('a.btn', {href: '#/'}, 'Add videos')));
     fill(board,
-      block('Videos that beat the channel’s usual', 'Views against the channel’s typical video. Older videos have had longer to collect views.', d.standouts.map(v => h('li.stand', {}, lift(v.lift), h('div', {}, h('a', {href: '#/v/' + v.id}, h('h3', {}, v.title)), h('p.small.soft', {}, `${compact.format(v.views)} views`)))),
+      block('Videos that beat the channel’s usual', 'Views against the channel’s other videos from around the same time, when dates are known.', d.standouts.map(v => h('li.stand', {}, lift(v.lift), h('div', {}, h('a', {href: '#/v/' + v.id}, h('h3', {}, v.title)), h('p.small.soft', {}, `${compact.format(v.views)} views`)))),
         d.comparable ? 'No video is far above the usual here.' : 'Collect at least 5 videos from one channel to compare views.'),
       h('section', {}, h('h2', {}, 'Topics that keep coming up'), h('p.small.soft', {}, 'How many videos repeat each one, and their typical views where there’s enough to compare.'),
-        d.topics.length ? h('ul.topics', {}, d.topics.map(t => h('li', {}, h('button', {title: 'Research this topic', onclick: act(() => startProject(`What do these videos say about ${t.term}?`))}, h('i', {style: `width:${100 * t.videos / most}%`}), h('span', {}, t.term), h('span', {}, t.videos), lift(t.lift))))) : h('p.item', {}, 'No topic repeats across two videos yet.')),
+        d.topics.length ? topicBars(d.topics) : h('p.item', {}, 'No topic repeats across two videos yet.')),
       block('How the strongest videos open', 'First words, best-performing videos first.', d.openings.map(r => row(r, h('p', {lang: r.lang}, r.text))), 'No openings yet.'),
       block('Questions asked', 'Each one could be a video or post of your own.', d.questions.map(r => row(r, h('p', {lang: r.lang}, h('span.hl.question', {}, r.text)))), 'No questions found.'),
       block('Numbers to check', 'Verify these before you repeat them.', d.numbers.map(r => row(r, h('p', {lang: r.lang}, h('span.hl.number', {}, r.text)))), 'No numbers found.'));
   };
   const summary = h('span.soft');
-  main.replaceChildren(h('div', {}, form, list, h('div.row', {style: 'margin-bottom:24px'}, h('h2', {}, 'Patterns in'), scopePicker(sources, scope.source, act(async v => { scope.source = $('#scope').value; await load(); })), summary), board));
+  main.replaceChildren(h('div', {}, form, list, h('nav.tabs', {'aria-label': 'Research views', style: 'margin-bottom:22px'}, Object.entries(VIEWS).map(([k, t]) => h('a', {href: '#/research' + (k && '?view=' + k), 'aria-current': k === view ? 'page' : null}, t))),
+    !['watchlist', 'compare'].includes(view) && h('div.row', {style: 'margin-bottom:24px'}, h('span', {}, 'Showing'), scopePicker(sources, scope.source, act(async v => { scope.source = $('#scope').value; await load(); })), summary), board));
   await load();
 }
 
@@ -479,19 +565,20 @@ async function projectPage(id) {
 
   // Find
   const q = h('input.grow#find', {type: 'search', value: p.question, 'aria-label': 'Find evidence'});
+  const kind = h('select#kind', {'aria-label': 'Where to look', onchange: () => look().catch(e => toast(e.message))}, h('option', {value: 'transcript'}, 'In transcripts'), h('option', {value: 'comment'}, 'In comments'));
   const look = async () => {
-    const r = await get(`research/find?q=${encodeURIComponent(q.value)}${p.source_id ? '&source=' + p.source_id : ''}`);
+    const r = await get(`research/find?kind=${kind.value}&q=${encodeURIComponent(q.value)}${p.source_id ? '&source=' + p.source_id : ''}`);
     const words = r.terms.filter(t => t.length > 1).map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     const split = words.length ? new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])((?:${words.join('|')})[\\p{L}\\p{M}]*)`, 'giu') : null;
-    fill(results, h('p.small.soft', {style: 'margin-top:10px'}, r.results.length ? `${many(r.results.length, 'passage')} matching ${r.terms.slice(0, 8).join(', ')}` : 'Nothing matches. Try the words a speaker would use.'),
+    fill(results, h('p.small.soft', {style: 'margin-top:10px'}, r.results.length ? `${many(r.results.length, kind.value === 'comment' ? 'comment' : 'passage')} matching ${r.meaning ? 'your words or their meaning' : r.terms.slice(0, 8).join(', ')}` : kind.value === 'comment' ? 'No collected comments match. Collect more under Research, Audience.' : 'Nothing matches. Try the words a speaker would use.'),
       h('ul', {}, r.results.map(x => {
         const key = x.video_id + x.text, has = () => pinned.has(key);
         const pin = h('button', {onclick: act(async () => {
-          if (has()) await send('evidence/' + pinned.get(key), 'DELETE'); else await send(`projects/${id}/evidence`, 'POST', {video_id: x.video_id, lang: x.lang, start: x.start, text: x.text});
+          if (has()) await send('evidence/' + pinned.get(key), 'DELETE'); else await send(`projects/${id}/evidence`, 'POST', {video_id: x.video_id, lang: x.lang, start: x.start, text: x.text, kind: x.kind});
           await reload();
         })});
         pin.dataset.key = key;
-        return h('li.item', {}, h('p.small.soft', {}, h('a', {href: at(x)}, x.title), x.start != null && ' · ' + clock(x.start)), h('p', {lang: x.lang}, split ? x.text.split(split).map((s, i) => i % 2 ? h('mark', {}, s) : s) : x.text), h('div', {}, pin));
+        return h('li.item', {}, h('p.small.soft', {}, h('a', {href: at(x)}, x.title), x.start != null && ' · ' + clock(x.start), x.likes > 0 && ' · ' + many(x.likes, 'like')), h('p', {lang: x.lang}, split ? x.text.split(split).map((s, i) => i % 2 ? h('mark', {}, s) : s) : x.text), h('div', {}, pin));
       })));
     label();
   };
@@ -500,7 +587,7 @@ async function projectPage(id) {
   // Evidence
   const drawEvidence = () => {
     count.textContent = p.evidence.length ? `${p.evidence.length} from ${many(new Set(p.evidence.map(e => e.video_id)).size, 'video')}` : '';
-    fill(evidence, p.evidence.length ? h('ul', {}, p.evidence.map(e => h('li.item', {}, h('p.small.soft', {}, h('a', {href: at(e)}, e.video_title), e.start != null && ' · ' + clock(e.start)), h('p', {lang: e.lang}, e.text),
+    fill(evidence, p.evidence.length ? h('ul', {}, p.evidence.map(e => h('li.item', {}, h('p.small.soft', {}, h('a', {href: at(e)}, e.video_title), e.start != null && ' · ' + clock(e.start), e.kind === 'comment' && ' · viewer comment'), h('p', {lang: e.lang}, e.text),
       h('textarea', {id: 'note' + e.id, rows: 1, 'aria-label': 'Your note', placeholder: 'Why does this matter?', value: e.note, onchange: ev => send('evidence/' + e.id, 'PUT', {note: ev.target.value}).then(() => { e.note = ev.target.value; }, err => toast(err.message))}),
       h('div.row', {}, h('button.plain', {onclick: () => copy(e.text)}, 'Copy'), h('button.plain', {onclick: act(async () => { if (!e.note || await ask('Remove this evidence?', 'Your note on it will be deleted too.', 'Remove')) { await send('evidence/' + e.id, 'DELETE'); await reload(); } })}, 'Remove'))))) : h('p.soft', {style: 'padding-block:10px'}, 'Add passages that help answer your question. You can also send lines here from any video page.'));
   };
@@ -533,7 +620,7 @@ async function projectPage(id) {
     h('div.row', {style: 'margin-bottom:28px'}, scopePicker(sources, p.source_id, async v => { try { await send('projects/' + id, 'PUT', {source_id: v ? +v : null}); p.source_id = v ? +v : null; await look(); } catch (e) { toast(e.message); } }),
       h('a.btn', {href: `/api/projects/${id}/export`}, 'Download as Markdown'),
       h('button.plain', {onclick: act(async () => { if (await ask('Delete this research?', 'Its evidence, notes and brief will be deleted. Videos stay in your library.', 'Delete')) { await send('projects/' + id, 'DELETE'); location.hash = '#/research'; } })}, 'Delete')),
-    h('div.console', {}, h('section', {}, h('h2', {}, 'Find evidence'), h('form', {style: 'margin-top:10px', onsubmit: act(look)}, h('div.row', {}, q, h('button', {type: 'submit'}, 'Find'))), results),
+    h('div.console', {}, h('section', {}, h('h2', {}, 'Find evidence'), h('form', {style: 'margin-top:10px', onsubmit: act(look)}, h('div.row', {}, q, kind, h('button', {type: 'submit'}, 'Find'))), results),
       h('div.bench', {}, h('section', {}, h('div.row', {}, h('h2', {}, 'Evidence'), count), evidence),
         h('section', {}, h('h2', {style: 'margin-bottom:10px'}, 'Notes'), h('textarea#notes', {rows: 5, 'aria-label': 'Notes', placeholder: 'What you’re thinking so far', value: p.notes, oninput: debounce(e => send('projects/' + id, 'PUT', {notes: e.target.value}).catch(err => toast(err.message)), 500)})),
         h('section', {}, h('h2', {style: 'margin-bottom:10px'}, 'Brief'), brief)))));
@@ -593,6 +680,7 @@ async function settingsPage() {
   };
   const form = h('form', {onsubmit: act(async () => {
     const f = form.elements, body = {languages: f.languages.value.split(','), delay: +f.delay.value, voice: f.voice.value, model: f.model.value};
+    if (s.meaning.installed) body.meaning = f.meaning.checked;
     for (const k of ['anthropic_api_key', 'proxy_url']) if (f[k].value.trim()) body[k] = f[k].value.trim();
     await send('settings', 'PUT', body);
     toast('Settings saved');
@@ -602,6 +690,12 @@ async function settingsPage() {
     h('label', {}, 'Your voice', h('span.soft.small', {}, 'Who you make content for and how you sound. Added to every prompt.'), h('textarea#voice', {rows: 4, value: s.voice, placeholder: 'For example: I teach productivity to students in India. Friendly, direct, short sentences.'})),
     secret('anthropic_api_key', 'Anthropic API key', 'Only needed to write drafts inside this app. Usage is billed by Anthropic. The key stays on this computer.', s.has_key, 'sk-ant-…'),
     h('label', {}, 'Claude model', h('select#model', {}, Object.entries(s.models).map(([k, t]) => h('option', {value: k, selected: k === s.model}, t)))),
+    h('h2', {style: 'margin-top:12px'}, 'Research'),
+    h('div', {style: 'display:grid;gap:6px'}, h('label.check', {}, h('input#meaning', {type: 'checkbox', checked: s.meaning.enabled, disabled: !s.meaning.installed}), 'Search by meaning'),
+      h('p.small.soft', {}, 'Finds the same idea in different words, and across Hindi and English. Runs on this computer after a one-time 240 MB download.'),
+      !s.meaning.installed ? h('p.small', {}, 'To add it, run ', h('code', {}, 'pip install -r requirements-meaning.txt'), ' and restart Transcraper.')
+        : s.meaning.error ? h('p.small.bad', {}, s.meaning.error)
+        : s.meaning.enabled && h('p.small', {}, s.meaning.done < s.meaning.total ? `Preparing your library: ${num.format(s.meaning.done)} of ${num.format(s.meaning.total)} passages ready. Reopen this page to update.` : `Ready for ${many(s.meaning.total, 'passage')}.`)),
     h('h2', {style: 'margin-top:12px'}, 'Transcripts'),
     h('label', {}, 'Languages to collect', h('span.soft.small', {}, 'Codes in order of preference, such as en, hi, ta, es. If a video has none of them, you get its original language.'), h('input#languages', {value: s.languages.join(', ')})),
     h('label', {}, 'Seconds between videos', h('span.soft.small', {}, 'YouTube blocks fast downloading. Use 5 or more for very large channels.'), h('input#delay', {type: 'number', min: 1, max: 60, step: .5, value: String(s.delay), style: 'width:120px'})),

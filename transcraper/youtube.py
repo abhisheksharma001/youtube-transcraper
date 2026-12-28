@@ -105,7 +105,8 @@ def list_videos(kind: str, target: str, limit: int = 0, proxy: str = "") -> dict
     if kind == "video":
         info = _oembed(target, proxy)
         return {"title": info.get("title") or target, "videos": [{"id": target, **info}]}
-    extra = {"extract_flat": "in_playlist"}
+    # Channel lists only say "3 weeks ago"; this turns that into an approximate date.
+    extra = {"extract_flat": "in_playlist", "extractor_args": {"youtubetab": {"approximate_date": [""]}}}
     if limit:
         extra["playlistend"] = limit
     try:
@@ -122,6 +123,7 @@ def list_videos(kind: str, target: str, limit: int = 0, proxy: str = "") -> dict
         seen.add(vid)
         videos.append({"id": vid, "title": e.get("title"), "duration": e.get("duration"),
                        "views": e.get("view_count"),
+                       "published": e.get("timestamp"),
                        "channel": e.get("channel") or e.get("uploader") or (owner if kind == "channel" else None)})
     title = owner if kind == "channel" and owner else info.get("title") or target
     return {"title": title, "videos": videos}
@@ -186,6 +188,22 @@ def fetch_captions(video_id: str, languages: list, proxy: str = "") -> list:
     return tracks
 
 
+def fetch_comments(video_id: str, limit: int = 100, proxy: str = "") -> list:
+    """The top comments, without names or replies."""
+    args = {"youtube": {"max_comments": [str(limit), str(limit), "0", "0"], "comment_sort": ["top"]}}
+    try:
+        with _ydl(proxy, ignore_no_formats_error=True, getcomments=True, extractor_args=args) as ydl:
+            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}",
+                                    download=False, process=False) or {}
+            ydl.post_extract(info)  # comments are only downloaded at this point
+    except yt_dlp.utils.DownloadError as e:
+        raise LinkError(_clean_error(e)) from e
+    if not info.get("title"):
+        raise LinkError("it asked for a bot check. Wait a while, then try again.")
+    return [{"text": c["text"].strip(), "likes": c.get("like_count") or 0}
+            for c in info.get("comments") or [] if (c.get("text") or "").strip()]
+
+
 def fetch_details(video_id: str, proxy: str = "") -> dict:
     """Description, tags and chapters: one heavier request, made only when asked for."""
     try:
@@ -198,6 +216,7 @@ def fetch_details(video_id: str, proxy: str = "") -> dict:
         raise LinkError("it asked for a bot check. Wait a while, then try again.")
     date = info.get("upload_date") or ""
     return {
+        "timestamp": info.get("timestamp"),
         "description": info.get("description") or "",
         "tags": info.get("tags") or [],
         "chapters": [{"start": c.get("start_time") or 0, "title": c.get("title") or ""}
