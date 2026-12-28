@@ -114,3 +114,29 @@ def test_project_flow(client, monkeypatch):
 def test_brief_needs_something_to_read(client):
     pid = client.post("/api/projects", json={"question": "Anything at all?"}).json()["id"]
     assert client.post(f"/api/projects/{pid}/brief", json={}).status_code == 400
+
+
+def test_hindi_question_words_count_without_a_question_mark():
+    # Automatic Hindi captions have no punctuation, so the opening word is the only sign of a question.
+    from transcraper.insights import analyse
+    lines = ["क्या हम रोज़ सुबह जल्दी उठ पाते हैं", "क्यों हम अपना काम कल पर टालते रहते हैं",
+             "कैसे शुरू करें यह सवाल सबके मन में आता है", "क्यारी में आज नए फूल खिले हुए हैं"]
+    found = analyse([{"start": i * 6.0, "duration": 4.0, "text": t} for i, t in enumerate(lines)])["passages"]
+    assert [p["tag"] for p in found] == ["question", "question", "question", None]
+
+
+def test_research_limited_to_a_collection_searches_everything_once_it_is_gone(client):
+    channel()
+    seed()
+    x = next(s for s in client.get("/api/sources").json() if s["title"] == "X")
+    by_delete = client.post("/api/projects", json={"question": "compound interest", "source_id": x["id"]}).json()["id"]
+    assert client.delete(f"/api/sources/{x['id']}").status_code == 200
+    # The page shows "All videos" for a collection that no longer exists, and the next collection reuses its number.
+    assert client.get(f"/api/projects/{by_delete}").json()["source_id"] is None
+    assert client.post(f"/api/projects/{by_delete}/prompt", json={}).status_code == 200
+
+    db.add_source("p", "Emptied", "playlist", [])  # what "Remove waiting" leaves of a collection it empties
+    w = next(s for s in client.get("/api/sources").json() if s["title"] == "Emptied")
+    by_clear = client.post("/api/projects", json={"question": "compound interest", "source_id": w["id"]}).json()["id"]
+    assert client.post("/api/queue/clear").status_code == 200
+    assert client.get(f"/api/projects/{by_clear}").json()["source_id"] is None

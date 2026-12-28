@@ -164,6 +164,7 @@ def queue(action: Literal["pause", "resume", "retry", "clear"]):
         with db.connect() as c:
             c.execute("DELETE FROM videos WHERE status='pending'")
             c.execute("DELETE FROM sources WHERE id NOT IN (SELECT source_id FROM source_videos)")
+            c.execute("UPDATE projects SET source_id=NULL WHERE source_id NOT IN (SELECT id FROM sources)")
     return worker.status()
 
 
@@ -205,6 +206,8 @@ def delete_source(source_id: int):
         c.execute("DELETE FROM videos WHERE id IN (SELECT video_id FROM source_videos WHERE source_id=?) AND id NOT IN "
                   "(SELECT video_id FROM source_videos WHERE source_id<>?)", (source_id, source_id))
         c.execute("DELETE FROM sources WHERE id=?", (source_id,))
+        # Research limited to it goes back to all videos; its number is reused by the next collection.
+        c.execute("UPDATE projects SET source_id=NULL WHERE source_id=?", (source_id,))
     return {"ok": True}
 
 
