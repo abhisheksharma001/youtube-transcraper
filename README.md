@@ -1,107 +1,82 @@
-# 🎬 YouTube Transcript Extractor
+# Transcraper
 
-Extract **English & Hindi transcripts** from any YouTube channel, generate **topic keywords** via frequency analysis, and download results as **JSON or CSV**.
+Turn YouTube videos into material you can use. Paste a video, playlist or channel link and get searchable transcripts with the best lines already highlighted, clip suggestions, and prompts that turn them into scripts and posts.
 
-## Features
+![A transcript with quotable lines, numbers and questions highlighted](docs/screenshot.png)
 
-- 🔗 **Channel URL input** — paste any YouTube channel URL
-- 🌍 **Dual-language transcripts** — fetches both English and Hindi if available
-- 🔑 **Auto topic extraction** — extracts top keywords using frequency analysis
-- 📊 **JSON + CSV export** — structured data ready for analysis
-- ⚡ **Progress tracking** — real-time progress bar and logs
-- 🆓 **Zero API keys** — completely free, uses open-source libraries
+It runs on your own computer. Transcripts, highlights and prompts need no API key.
 
-## Requirements
+## Start
 
-- Python 3.8+
-- Internet connection
-- No paid API keys needed
-
-## Setup
+You need Python 3.10 or newer.
 
 ```bash
-# 1. Clone or navigate to the project folder
-cd youtube-transcript-extractor
-
-# 2. Create a virtual environment (recommended)
 python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# 3. Install dependencies
+source venv/bin/activate      # Windows: venv\Scripts\activate
 pip install -r requirements.txt
-
-# 4. Run the Streamlit app
-streamlit run app.py
+python app.py
 ```
 
-The app will open in your browser at `http://localhost:8501`.
+Your browser opens at http://localhost:8501.
 
-## Usage
+## What you can do
 
-1. **Paste** a YouTube channel URL (e.g., `https://www.youtube.com/@channelname`)
-2. **Adjust settings** in the sidebar if needed (request delay, keyword count)
-3. Click **"Start Extraction"**
-4. **Wait** for processing (see performance estimate below)
-5. **Download** JSON or CSV when complete
+- **Collect** videos, Shorts, live streams, playlists or whole channels. Paste several links at once. Large channels download in the background; you can pause, close the app and continue later.
+- **Read** English, Hindi or any other captioned language next to the player. Click a sentence to play it.
+- **Find** quotable lines, numbers, questions, repeated topics and 20–60 second clips. These come from word patterns, not AI.
+- **Research** a question across all your videos. See which videos beat a channel's usual views, which topics and questions keep coming up, and how strong videos open. Then collect evidence, add notes and get a brief where every citation links to the moment it came from.
+- **Hear the audience.** Collect top comments and see what viewers ask for and agree with. Names aren't kept.
+- **Watch channels** for new uploads. They're checked every 6 hours while the app is open, transcribed, and marked when they take off.
+- **Compare your channel** with others to find topics that work for them and that you haven't covered.
+- **Search** for a phrase across every transcript and jump to the moment it was said.
+- **Create** short video scripts, hooks, LinkedIn posts, X threads, carousels, articles, newsletters, summaries and YouTube titles, in English, Hindi or Hinglish. Copy the ready-made prompt into any AI chat for free, or add an Anthropic API key in Settings to write drafts inside the app.
+- **Export** text, Markdown, SRT, VTT, JSON or CSV, for one video or everything you have filtered.
 
-## Output Formats
+![A research project with matching passages and collected evidence](docs/research.png)
 
-### JSON
-```json
-[
-  {
-    "video_url": "https://www.youtube.com/watch?v=...",
-    "title": "Video Title",
-    "english_transcript": "Full English transcript text...",
-    "hindi_transcript": "Full Hindi transcript text...",
-    "topics_discussed": ["keyword1", "keyword2", "..."],
-    "en_available": true,
-    "hi_available": true
-  }
-]
+### Search by meaning (optional)
+
+Research normally matches words. To also find the same idea in different words, and across Hindi and English:
+
+```bash
+pip install -r requirements-meaning.txt
 ```
 
-### CSV
-Columns: `video_url`, `title`, `english_transcript`, `hindi_transcript`, `topics_discussed`, `en_available`, `hi_available`
+Restart the app and turn it on in Settings. It downloads a 240 MB model once, then runs on your computer.
 
-## Performance Estimate
+## Command line
 
-| Step | Time (approx) |
-|------|---------------|
-| Channel scraping | 1–2 minutes |
-| Transcript fetching | 0.5–2 sec per video |
-| Keyword extraction | <1 sec per video |
-| **Total for 1500 videos** | **20–50 minutes** |
+```bash
+python run_extraction.py https://www.youtube.com/@BhajanSaar --csv output/bhajansaar.csv
+```
 
-> Tip: Use the sidebar delay slider to avoid rate-limiting if processing large channels.
+It uses the same library as the app. Press Ctrl+C to stop and run it again to continue. Don't run it while the app is also downloading.
 
-## Future: Going Public
+## Coming from the older version
 
-To share this tool publicly:
+- Start with `python app.py` instead of `streamlit run app.py`.
+- Bring old results in with **Import an old JSON export** on the library page. They have no timings, so subtitles and clips need a fresh download.
+- JSON and CSV exports keep their column names and add `channel` and `other_transcripts`.
 
-1. **Deploy on Streamlit Cloud** (free)
-   - Push code to GitHub
-   - Connect repo to [share.streamlit.io](https://share.streamlit.io)
-   
-2. **Or deploy on Hugging Face Spaces** (free)
-   - Create a Docker Space
-   - Add `Dockerfile` with Streamlit setup
+## If something goes wrong
 
-3. **For multi-user scale**, add:
-   - Redis + Celery for background job queues
-   - Authentication (OAuth)
-   - SQLite/PostgreSQL for result storage
-   - AI summaries (swap `extractor.py` with OpenAI/local LLM)
+| Problem | What to do |
+|---|---|
+| "YouTube asked us to stop for now" | Wait an hour or switch networks, then press Resume. For big channels, set 5 or more seconds between videos in Settings. |
+| It is always blocked | YouTube blocks most cloud servers. Run it on your own computer, or set a proxy in Settings. |
+| Old videos look like the best performers | Older libraries have no publish dates. Paste the channel link again to add them. |
+| No captions | The creator turned them off, or YouTube hasn't made any yet. |
+| Errors on every video | Update the YouTube libraries: `pip install -U yt-dlp youtube-transcript-api` |
 
-## Troubleshooting
+## Your data
 
-| Issue | Solution |
-|-------|----------|
-| No videos found | Check the channel URL is correct and public |
-| Transcripts disabled | Some creators disable captions — these are skipped |
-| Rate limited | Increase the "Request delay" slider in sidebar |
-| Hindi not found | Only videos with Hindi captions will have Hindi text |
+Everything is in `data/library.db`, including your API key if you add one, so don't share that file. The app only accepts connections from your own computer. Other people's videos are their work: use them for ideas, credit the speaker and check the rights before reposting clips.
 
-## License
+## Development
 
-MIT — free for personal and commercial use.
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+The interface is plain HTML, CSS and JavaScript in `transcraper/static`, with no build step. The bundled Anek typeface is licensed under the SIL Open Font License.

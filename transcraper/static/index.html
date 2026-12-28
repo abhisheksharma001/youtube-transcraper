@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Transcraper</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="brand" href="#/"><mark>Trans</mark>craper</a>
+  <nav aria-label="Main">
+    <a href="#/">Library</a>
+    <a href="#/research">Research</a>
+    <a href="#/search">Search</a>
+    <a href="#/saved">Saved</a>
+    <a href="#/settings">Settings</a>
+  </nav>
+</header>
+<div id="queue" class="queue" hidden></div>
+<main id="main" tabindex="-1"></main>
+<div id="toast" role="status" aria-live="polite"></div>
+<noscript>Transcraper needs JavaScript to run.</noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>

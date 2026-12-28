@@ -1,162 +1,72 @@
-"""Robust CLI script to extract transcripts with anti-rate-limiting measures."""
+"""Command-line extraction into the same library the app uses.
 
+    python run_extraction.py https://www.youtube.com/@BhajanSaar
+    python run_extraction.py LINK --limit 50 --csv out.csv
+
+Stop with Ctrl+C at any time and run it again to continue.
+"""
+
+import argparse
 import sys
-import json
 import time
-import random
-from datetime import datetime
-from modules.scraper import get_channel_videos
-from modules.fetcher import fetch_transcript
-from modules.extractor import extract_topics_for_video
-from modules.exporter import export_json, export_csv
+from pathlib import Path
 
-CHANNEL_URL = "https://www.youtube.com/@BhajanSaar"
-BASE_DELAY = 5.0          # seconds between requests
-JITTER_MAX = 3.0          # random extra delay (0 to N seconds)
-TOP_N = 15
-BATCH_SIZE = 10           # pause longer between batches
-BATCH_PAUSE = 15.0        # seconds to rest between batches
-MAX_RETRIES = 3           # retry on transient failures
-CHECKPOINT_EVERY = 10     # save progress every N videos
-
-
-def jittered_delay():
-    """Sleep for base delay plus random jitter."""
-    d = BASE_DELAY + random.uniform(0, JITTER_MAX)
-    time.sleep(d)
-
-
-def fetch_with_retry(video_id, proxy_url=None):
-    """Fetch transcript with exponential backoff on rate limits."""
-    for attempt in range(1, MAX_RETRIES + 1):
-        result = fetch_transcript(video_id, delay=0, proxy_url=proxy_url)
-
-        err = result.get("error", "")
-        if err not in ("IP_BLOCKED", "REQUEST_BLOCKED", "No English or Hindi transcript available"):
-            return result
-
-        # If blocked or empty, wait longer and retry
-        if attempt < MAX_RETRIES:
-            backoff = (2 ** attempt) * 5 + random.uniform(0, 5)
-            print(f"      ⏳ Rate limit suspected. Backing off {backoff:.1f}s (retry {attempt}/{MAX_RETRIES})...")
-            time.sleep(backoff)
-
-    return result
+from transcraper import db, exports, youtube
+from transcraper.worker import worker
 
 
 def main():
-    print("=" * 70)
-    print(f"🎬 YouTube Transcript Extractor - @BhajanSaar")
-    print(f"   Base delay: {BASE_DELAY}s | Jitter: 0-{JITTER_MAX}s | Batch pause: {BATCH_PAUSE}s")
-    print("=" * 70)
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("link", help="video, playlist or channel link, or an @handle")
+    p.add_argument("--limit", type=int, default=0, help="only the first N videos (default: all)")
+    p.add_argument("--tab", choices=youtube.TABS, default="videos", help="channel tab to read")
+    p.add_argument("--json", type=Path, help="also write results to this JSON file")
+    p.add_argument("--csv", type=Path, help="also write results to this CSV file")
+    args = p.parse_args()
 
-    print(f"\n[{datetime.now().strftime('%H:%M:%S')}] Fetching video list...")
-    videos = get_channel_videos(CHANNEL_URL)
-    total = len(videos)
-    print(f"[{datetime.now().strftime('%H:%M:%S')}] Found {total} videos.")
+    db.init()
+    print("Reading the video list…")
+    try:
+        kind, target = youtube.parse_link(args.link, args.tab)
+        listing = youtube.list_videos(kind, target, args.limit, db.get_settings()["proxy_url"])
+    except youtube.LinkError as e:
+        sys.exit(str(e))
+    videos = listing["videos"]
+    if not videos:
+        sys.exit("No videos found at that link.")
+    db.add_source(target, listing["title"], kind, videos)
+    ids = [v["id"] for v in videos]
+    print(f"{listing['title']}: {len(ids)} videos. Press Ctrl+C to pause.")
 
-    # Ask user if they want to resume from checkpoint
-    checkpoint_files = sorted([
-        f for f in os.listdir("output") if f.startswith("checkpoint_") and f.endswith(".json")
-    ])
+    worker.start()
+    worker.resume()
+    reported = set()
+    try:
+        while True:
+            for vid in ids:
+                if vid in reported:
+                    continue
+                v = db.get_video(vid)
+                if v and v["status"] != "pending":
+                    reported.add(vid)
+                    note = ", ".join(t["lang"] for t in v["tracks"]) or v["error"]
+                    print(f"[{len(reported)}/{len(ids)}] {v['title'][:60]}: {note}")
+            if len(reported) == len(ids) or not worker.enabled:
+                break
+            time.sleep(1)
+    except KeyboardInterrupt:
+        worker.pause()
+        print("\nPaused. Run the same command to continue.")
+    if worker.message:
+        print(worker.message)
 
-    start_idx = 0
-    results = []
-    if checkpoint_files:
-        print(f"\n💾 Found checkpoints: {', '.join(checkpoint_files)}")
-        ans = input("Resume from latest checkpoint? (y/n): ").strip().lower()
-        if ans in ("y", "yes"):
-            latest = checkpoint_files[-1]
-            with open(f"output/{latest}", "r", encoding="utf-8") as f:
-                results = json.load(f)
-            start_idx = len(results)
-            print(f"   Resuming from video {start_idx + 1} ({len(results)} already done)")
-
-    print(f"\n{'-' * 70}")
-    print(f"Starting extraction from video {start_idx + 1}/{total}")
-    print(f"Press Ctrl+C at any time to stop (checkpoint saved every {CHECKPOINT_EVERY} videos)")
-    print(f"{'-' * 70}\n")
-
-    success_count = 0
-    fail_count = 0
-    ip_blocked_count = 0
-
-    for idx in range(start_idx, total):
-        video = videos[idx]
-        video_id = video["video_id"]
-        title = video.get("title", "")
-
-        print(f"[{idx + 1}/{total}] {title[:65]}...", end=" ", flush=True)
-
-        jittered_delay()
-        transcript_data = fetch_with_retry(video_id)
-
-        if "error" in transcript_data:
-            err = transcript_data["error"]
-            if err in ("IP_BLOCKED", "REQUEST_BLOCKED"):
-                ip_blocked_count += 1
-                print(f"[BLOCKED]")
-                if ip_blocked_count >= 2:
-                    print(f"\n🚫 IP blocked {ip_blocked_count} times. Stopping.")
-                    print(f"   ➡️  Restart your WiFi/mobile hotspot, then resume from checkpoint.")
-                    break
-            else:
-                print(f"[FAIL]")
-            fail_count += 1
-        else:
-            en = "EN" if transcript_data['en_available'] else ""
-            hi = "HI" if transcript_data['hi_available'] else ""
-            print(f"[OK {en}{hi}]")
-            success_count += 1
-
-        result = {
-            "video_url": video["url"],
-            "title": title,
-            "english_transcript": transcript_data.get("en_transcript", ""),
-            "hindi_transcript": transcript_data.get("hi_transcript", ""),
-            "en_available": transcript_data.get("en_available", False),
-            "hi_available": transcript_data.get("hi_available", False),
-        }
-
-        if "error" in transcript_data:
-            result["error"] = transcript_data["error"]
-
-        try:
-            topics = extract_topics_for_video(result, top_n=TOP_N)
-            result["topics_discussed"] = topics
-        except Exception as e:
-            result["topics_discussed"] = []
-
-        results.append(result)
-
-        # Checkpoint save
-        if (idx + 1) % CHECKPOINT_EVERY == 0:
-            cp_path = f"output/checkpoint_{idx + 1}.json"
-            with open(cp_path, "w", encoding="utf-8") as f:
-                json.dump(results, f, ensure_ascii=False, indent=2)
-            print(f"  💾 Saved checkpoint ({idx + 1} videos)")
-
-        # Batch pause
-        if (idx + 1) % BATCH_SIZE == 0 and idx + 1 < total:
-            pause = BATCH_PAUSE + random.uniform(0, 5)
-            print(f"  ⏸️  Batch complete. Pausing {pause:.1f}s...")
-            time.sleep(pause)
-
-    print(f"\n{'-' * 70}")
-    print(f"Done! Total: {len(results)} | ✅ Success: {success_count} | ❌ Fail: {fail_count} | 🚫 Blocks: {ip_blocked_count}")
-
-    # Export final files
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    json_path = f"output/bhajansaar_{timestamp}.json"
-    csv_path = f"output/bhajansaar_{timestamp}.csv"
-
-    export_json(results, json_path)
-    export_csv(results, csv_path)
-
-    print(f"\n📄 JSON: {json_path}")
-    print(f"📊 CSV:  {csv_path}")
+    found = [db.get_video(i) for i in ids if i in reported]
+    for path, build in ((args.json, exports.bulk_json), (args.csv, exports.bulk_csv)):
+        if path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(build(found))
+            print(f"Wrote {path}")
 
 
 if __name__ == "__main__":
-    import os
     main()
