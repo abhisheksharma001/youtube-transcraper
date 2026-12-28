@@ -66,7 +66,8 @@ CREATE INDEX IF NOT EXISTS idx_sv_video ON source_videos(video_id);
 """
 
 # Columns added after the first release, for libraries that already exist.
-ADDED = [("videos", "published", "REAL"), ("videos", "comments_at", "REAL"),
+ADDED = [("videos", "alone", "INTEGER NOT NULL DEFAULT 0"),  # added by its own link, so no collection owns it
+         ("videos", "published", "REAL"), ("videos", "comments_at", "REAL"),
          ("sources", "watch", "INTEGER NOT NULL DEFAULT 0"), ("sources", "mine", "INTEGER NOT NULL DEFAULT 0"),
          ("sources", "checked", "REAL"), ("sources", "check_error", "TEXT"),
          ("evidence", "kind", "TEXT NOT NULL DEFAULT 'transcript'")]
@@ -147,6 +148,7 @@ def add_source(url: str, title: str, kind: str, videos: list, requeue: str = "al
     priority = 1 if len(videos) <= 5 else 0
     added = 0
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")  # take the write lock before looking, so two imports can't add the same video
         source_id = None
         if kind != "video":
             c.execute(
@@ -173,6 +175,9 @@ def add_source(url: str, title: str, kind: str, videos: list, requeue: str = "al
                      v.get("views"), v.get("published"), priority, seq, now))
             if v.get("views") is not None:
                 c.execute("INSERT INTO views_log VALUES(?,?,?)", (v["id"], now, v["views"]))
+            if not source_id or (exists and not c.execute(
+                    "SELECT 1 FROM source_videos WHERE video_id=?", (v["id"],)).fetchone()):
+                c.execute("UPDATE videos SET alone=1 WHERE id=?", (v["id"],))
             if source_id:
                 c.execute("INSERT OR IGNORE INTO source_videos VALUES(?,?)", (source_id, v["id"]))
     return {"source_id": source_id, "found": len(videos), "added": added}

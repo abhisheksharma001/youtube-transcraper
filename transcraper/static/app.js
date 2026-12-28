@@ -166,7 +166,7 @@ async function library() {
     const active = list.find(s => s.id === +filters.source);
     sources.replaceChildren(h('h2', {style: 'margin:0 0 10px 10px'}, 'Collections'), h('ul', {}, item('', 'Everything'), list.map(s => item(s.id, s.title, s.videos))),
       active ? h('button.plain.small', {style: 'color:var(--bad);margin-top:12px', onclick: act(async () => {
-        if (await ask(`Delete “${active.title}”?`, `Its ${many(active.videos, 'video')} and transcripts will be deleted, except any that are also in another collection. Saved items stay.`, 'Delete')) { await send('sources/' + active.id, 'DELETE'); filters.source = ''; refresh(); pollQueue(); }
+        if (await ask(`Delete “${active.title}”?`, `Its ${many(active.videos, 'video')} and transcripts will be deleted, except any you added on their own or that are in another collection. Saved items stay.`, 'Delete')) { await send('sources/' + active.id, 'DELETE'); filters.source = ''; refresh(); pollQueue(); }
       })}, 'Delete this collection') : '');
   }
 
