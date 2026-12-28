@@ -11,6 +11,7 @@ from typing import List, Literal, Optional
 from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -340,20 +341,24 @@ def generate(body: DraftBody):
 
 
 def stream_reply(pieces, keep):
-    """Send text as it is written, one JSON object per line, and store it only once complete."""
-    def lines():
+    """
+    Send text as it is written, one JSON object per line, and store it only once complete.
+    If the reader leaves, the request to Claude is closed so it doesn't keep writing.
+    """
+    async def lines():
         text = ""
         try:
-            for piece in pieces:
+            while (piece := await run_in_threadpool(next, pieces, None)) is not None:
                 text += piece
                 yield json.dumps({"text": piece}) + "\n"
+            yield json.dumps({"saved": await run_in_threadpool(keep, text)}) + "\n"
         except RuntimeError as e:
             yield json.dumps({"error": str(e)}) + "\n"
-            return
         except Exception as e:
             yield json.dumps({"error": f"Something went wrong while writing: {type(e).__name__}"}) + "\n"
-            return
-        yield json.dumps({"saved": keep(text)}) + "\n"
+        finally:
+            if hasattr(pieces, "close"):
+                pieces.close()
 
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 

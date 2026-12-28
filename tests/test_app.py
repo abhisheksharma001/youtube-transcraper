@@ -237,3 +237,43 @@ def test_empty_details_are_not_stored(monkeypatch):
     monkeypatch.setattr(youtube, "_ydl", lambda *a, **k: fake())
     with pytest.raises(youtube.LinkError):
         youtube.fetch_details("abcdefghijk")
+
+
+def test_abandoned_draft_stops_the_request():
+    import asyncio
+    closed = []
+
+    def pieces():
+        try:
+            while True:
+                yield "word "
+        finally:
+            closed.append(True)
+
+    async def leave_early():
+        reply = server.stream_reply(pieces(), lambda text: pytest.fail("saved an unfinished draft"))
+        assert "word" in await anext(reply.body_iterator)
+        await reply.body_iterator.aclose()
+    asyncio.run(leave_early())
+    assert closed == [True]
+
+
+@pytest.mark.parametrize("reason", ["max_tokens", "model_context_window_exceeded"])
+def test_cut_off_drafts_are_not_called_finished(monkeypatch, reason):
+    import anthropic
+
+    class Reply:
+        text_stream = ["half"]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def get_final_message(self):
+            return type("M", (), {"stop_reason": reason})
+    fake = type("C", (), {"beta": type("B", (), {"messages": type("M", (), {"stream": staticmethod(lambda **k: Reply())})})})
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **k: fake)
+    with pytest.raises(RuntimeError, match="length limit"):
+        list(studio.stream("r", "m", "q", {"anthropic_api_key": "k", "model": ""}))

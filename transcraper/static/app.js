@@ -386,7 +386,7 @@ async function writeInto(out, path, body, doneText) {
   let buf = '', text = '', ok = false, error = 'The connection dropped before the draft was finished.';
   try {
     const reader = (await api(path, 'POST', body)).body.pipeThrough(new TextDecoderStream()).getReader();
-    const handle = l => { const m = JSON.parse(l); if (m.text) { text += m.text; draft.textContent = text; state.textContent = 'Writing…'; } else if (m.error) error = m.error; else ok = true; };
+    const handle = l => { const m = JSON.parse(l); if ('text' in m) { text += m.text; draft.textContent = text; state.textContent = 'Writing…'; } else if (m.error) error = m.error; else ok = true; };
     for (;;) { const {done, value} = await reader.read(); if (done) break; buf += value; const parts = buf.split('\n'); buf = parts.pop(); parts.filter(Boolean).forEach(handle); }
   } catch (e) { if (!text && e.message) error = e.message; }
   state.textContent = ok ? doneText : error;
