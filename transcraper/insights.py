@@ -20,7 +20,9 @@ NUMBER = re.compile(
     r"\b(?:million|billion|percent|lakh|crore)\b", re.I)
 QUESTION_START = re.compile(
     r"^(?:(?:so|and|but|now|okay|ok)\s+)?(?:(?:why|how|what|when|where|who|which)\s+(?:do|does|did|is|are|was|were|can|"
-    r"could|should|would|will|if|about|makes?|happens?)|(?:do|did|have|are|can) you|kya|kyun?|kaise|क्या|क्यों|कैसे)\b", re.I)
+    r"could|should|would|will|if|about|makes?|happens?)|(?:do|did|have|are|can) you|kya|kyun?|kaise)\b|"
+    # \b never matches after a Hindi vowel sign, so these words need their own ending.
+    r"^(?:क्या|क्यों|कैसे)(?![\u0900-\u097f])", re.I)
 STRONG = re.compile(
     r"\b(?:never|always|nobody|no one|everyone|everybody|biggest|best|worst|only|most|secret|truth|mistakes?|problem|"
     r"important|remember|imagine|stop|change[ds]?|fail(?:ed|ure)?|success|simple|hard|easy|free|money|power|"

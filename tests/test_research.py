@@ -114,3 +114,12 @@ def test_project_flow(client, monkeypatch):
 def test_brief_needs_something_to_read(client):
     pid = client.post("/api/projects", json={"question": "Anything at all?"}).json()["id"]
     assert client.post(f"/api/projects/{pid}/brief", json={}).status_code == 400
+
+
+def test_hindi_question_words_count_without_a_question_mark():
+    # Automatic Hindi captions have no punctuation, so the opening word is the only sign of a question.
+    from transcraper.insights import analyse
+    lines = ["क्या हम रोज़ सुबह जल्दी उठ पाते हैं", "क्यों हम अपना काम कल पर टालते रहते हैं",
+             "कैसे शुरू करें यह सवाल सबके मन में आता है", "क्यारी में आज नए फूल खिले हुए हैं"]
+    found = analyse([{"start": i * 6.0, "duration": 4.0, "text": t} for i, t in enumerate(lines)])["passages"]
+    assert [p["tag"] for p in found] == ["question", "question", "question", None]
